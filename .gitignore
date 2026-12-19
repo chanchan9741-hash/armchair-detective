@@ -1,0 +1,29 @@
+# Build artifacts & binaries
+chair_sherlock.exe
+*.exe
+*.o
+*.obj
+*.pdb
+*.ilk
+build/
+cmake-build-*/
+__pycache__/
+*.pyc
+
+# Archives & large local installers / reports
+*.zip
+OllamaSetup.exe
+제안서.md
+
+# Runtime data & logs
+save/
+*.log
+ai_deduction.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.user
