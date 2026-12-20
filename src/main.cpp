@@ -18,6 +18,10 @@
 
 #pragma comment(lib, "gdiplus.lib")
 
+#ifndef EM_SETCUEBANNER
+#define EM_SETCUEBANNER 0x1501
+#endif
+
 using namespace Gdiplus;
 
 static const int VIEW_W = 1280;
@@ -27,7 +31,7 @@ extern HWND g_hMainWindow;
 extern HWND g_hwndDeductionEdit;
 
 // ============================================================================
-// UI Rect Helpers & Hit Testing
+// UI Rect Helpers & Palette
 // ============================================================================
 struct UiRect {
     int x = 0, y = 0, w = 0, h = 0;
@@ -35,6 +39,20 @@ struct UiRect {
         return px >= x && px <= x + w && py >= y && py <= y + h;
     }
 };
+
+namespace Theme {
+    inline Color BrassLight()   { return Color(255, 232, 198, 118); }
+    inline Color BrassMid()     { return Color(255, 198, 158, 72); }
+    inline Color BrassDark()    { return Color(255, 134, 98, 42); }
+    inline Color Parchment()    { return Color(255, 245, 238, 226); }
+    inline Color Sepia()        { return Color(220, 192, 174, 146); }
+    inline Color Muted()        { return Color(170, 152, 140, 128); }
+    inline Color Emerald()      { return Color(255, 88, 196, 138); }
+    inline Color Amber()        { return Color(255, 244, 196, 92); }
+    inline Color Crimson()      { return Color(255, 208, 92, 98); }
+    inline Color PanelTop()     { return Color(242, 26, 20, 28); }
+    inline Color PanelBot()     { return Color(246, 13, 10, 16); }
+}
 
 // ============================================================================
 // Game Engine (State Machine, Save/Load, Resources, History, Animations)
@@ -53,7 +71,11 @@ public:
     // 배경 크로스페이드 상태
     SceneBg lastDrawnBgKey = BG_OFFICE;
     SceneBg fadeFromBgKey = BG_OFFICE;
-    float bgFadeAlpha = 1.0f; // 1.0 = fade complete
+    float bgFadeAlpha = 1.0f;
+
+    // 부드러운 화자 강조 보간
+    float leftFocus = 0.0f;
+    float rightFocus = 0.0f;
 
     // 애니메이션 상태
     int animTick = 0;
@@ -95,7 +117,7 @@ public:
     bool studyExamined[4] = { false, false, false, false };
 
     // AI 추리 진행 상태 (오후 5시)
-    int deductionStep = 0; // 0, 1, 2, 3(완료)
+    int deductionStep = 0;
     bool deductionCleared[3] = { false, false, false };
     bool deductionHintGiven[3] = { false, false, false };
     bool isDeductionEvaluating = false;
@@ -113,6 +135,7 @@ public:
     std::vector<CharacterProfile> profiles;
     std::vector<EvidenceItem> evidences;
     UnlockNotice notice;
+    int noticeMaxTimer = 150;
 
     std::mutex dialogueMutex;
 
@@ -218,6 +241,8 @@ public:
         recordScrollOffset = 0;
         backlogScrollOffset = 0;
         notice.active = false;
+        leftFocus = 0.0f;
+        rightFocus = 0.0f;
         initDatabase();
         initOpeningScript();
     }
@@ -254,11 +279,30 @@ public:
         return false;
     }
 
+    bool isOverlayModal(InterMode m) const {
+        return (m == MODE_SAVE_LOAD || m == MODE_COURT_RECORD || m == MODE_MANOR_NAV || m == MODE_BACKLOG);
+    }
+
+    InterMode getEffectiveMode() const {
+        return isOverlayModal(currentMode) ? returnMode : currentMode;
+    }
+
+    bool isDetectivePart() const {
+        InterMode m = currentMode;
+        return (m == MODE_RECEPTION_MENU || m == MODE_STUDY_MENU || m == MODE_SERVANTS_MENU);
+    }
+
+    bool isEffectiveDetectivePart() const {
+        InterMode m = getEffectiveMode();
+        return (m == MODE_RECEPTION_MENU || m == MODE_STUDY_MENU || m == MODE_SERVANTS_MENU);
+    }
+
     SceneBg resolveCurrentBgKey() const {
-        if (currentMode == MODE_TITLE_SCREEN) return BG_OFFICE;
-        if (currentMode == MODE_DAY1_COMPLETE) return BG_MANSION_GATE;
+        InterMode m = getEffectiveMode();
+        if (m == MODE_TITLE_SCREEN) return BG_OFFICE;
+        if (m == MODE_DAY1_COMPLETE) return BG_MANSION_GATE;
         if (explicitBg != BG_AUTO) return explicitBg;
-        if (currentMode == MODE_OPENING_SCRIPT) {
+        if (m == MODE_OPENING_SCRIPT) {
             if (openingIndex >= 54) return BG_STUDY;
             if (openingIndex == 21) return BG_PORTRAIT_ZOOM;
             if (openingIndex >= 15) return BG_CRIME_SCENE;
@@ -296,9 +340,10 @@ public:
         }
     }
 
-    void showNotice(const std::wstring& title, const std::wstring& name, bool isProfile = false, int timer = 140) {
+    void showNotice(const std::wstring& title, const std::wstring& name, bool isProfile = false, int timer = 150) {
         notice.active = true;
         notice.timer = timer;
+        noticeMaxTimer = timer;
         notice.title = title;
         notice.name = name;
         notice.isProfile = isProfile;
@@ -318,15 +363,16 @@ public:
     }
 
     std::wstring getLocationDisplayName() const {
-        if (currentMode == MODE_TITLE_SCREEN) return L"타이틀 화면";
-        if (currentMode == MODE_DAY1_COMPLETE) return L"1일차 수사 종료";
-        if (currentMode == MODE_OPENING_SCRIPT) {
+        InterMode m = getEffectiveMode();
+        if (m == MODE_TITLE_SCREEN) return L"타이틀 화면";
+        if (m == MODE_DAY1_COMPLETE) return L"1일차 수사 종료";
+        if (m == MODE_OPENING_SCRIPT) {
             if (openingIndex >= 54) return L"서비톤 저택 응접실 · 오전";
             if (openingIndex >= 15) return L"서비톤 저택 서재 · 오전";
             if (openingIndex >= 12) return L"서비톤 저택 정문 · 오전";
             return L"실비우스 거리 탐정사무소";
         }
-        if (currentMode == MODE_AI_DEDUCTION) return L"응접실 · 오후 5시 추리";
+        if (m == MODE_AI_DEDUCTION) return L"응접실 · 오후 5시 추리";
         if (currentLocation == LOC_RECEPTION) return L"서비톤 저택 응접실 · 오후 1시";
         if (currentLocation == LOC_STUDY) return L"서비톤 저택 서재 · 오후 1시";
         if (currentLocation == LOC_GARDEN) return L"서비톤 저택 정원 · 오후 1시";
@@ -355,7 +401,6 @@ public:
                 std::wstring key = line.substr(0, eqPos);
                 std::wstring val = line.substr(eqPos + 1);
 
-                // unescape \\n -> space for preview
                 auto unescapePreview = [](std::wstring s) {
                     size_t p = 0;
                     while ((p = s.find(L"\\n", p)) != std::wstring::npos) {
@@ -381,10 +426,7 @@ public:
     }
 
     InterMode getSafeSaveMode() const {
-        InterMode base = currentMode;
-        if (base == MODE_SAVE_LOAD || base == MODE_COURT_RECORD || base == MODE_MANOR_NAV || base == MODE_BACKLOG) {
-            base = returnMode;
-        }
+        InterMode base = getEffectiveMode();
         if (base == MODE_ACTIVE_SEQUENCE) {
             if (currentLocation == LOC_STUDY) return MODE_STUDY_MENU;
             if (currentLocation == LOC_SERVANTS) return MODE_SERVANTS_MENU;
@@ -593,16 +635,6 @@ public:
         }
     }
 
-    bool isOverlayModal(InterMode m) const {
-        return (m == MODE_SAVE_LOAD || m == MODE_COURT_RECORD || m == MODE_MANOR_NAV || m == MODE_BACKLOG);
-    }
-
-    bool isDetectivePart() const {
-        return (currentMode == MODE_RECEPTION_MENU ||
-                currentMode == MODE_STUDY_MENU ||
-                currentMode == MODE_SERVANTS_MENU);
-    }
-
     void openSaveLoadModal(bool saveMode) {
         if (g_hwndDeductionEdit) ShowWindow(g_hwndDeductionEdit, SW_HIDE);
         refreshAllSaveSlots();
@@ -650,18 +682,16 @@ public:
     void moveToLocation(int locIndex) {
         if (g_hwndDeductionEdit) ShowWindow(g_hwndDeductionEdit, SW_HIDE);
         explicitBg = BG_AUTO;
-        if (locIndex == 0) { // 응접실
+        if (locIndex == 0) {
             currentLocation = LOC_RECEPTION;
             currentMode = MODE_RECEPTION_MENU;
             curLeftChar = CHAR_LUCIEN;
             curRightChar = CHAR_PROTAGONIST;
-            curActiveChar = CHAR_LUCIEN;
-            currentSpeaker = L"루시엔";
+            curActiveChar = CHAR_NONE;
+            currentSpeaker = L"나레이션";
             currentExpression = EXPR_IDLE;
             setDialogue(L"루시엔 씨는 제국 경찰에게서 받은 사건 파일을 유심히 읽고 있다.", false);
-            currentSpeaker = L"나레이션";
-            curActiveChar = CHAR_NONE;
-        } else if (locIndex == 1) { // 서재
+        } else if (locIndex == 1) {
             currentLocation = LOC_STUDY;
             currentMode = MODE_STUDY_MENU;
             examineTarget = -1;
@@ -671,7 +701,7 @@ public:
             currentSpeaker = L"나레이션";
             currentExpression = EXPR_IDLE;
             setDialogue(L"서재에는 아무도 없다. 벽난로 위에는 아서 각하의 초상화가 걸려있다.", false);
-        } else if (locIndex == 2) { // 정원
+        } else if (locIndex == 2) {
             currentLocation = LOC_GARDEN;
             if (!visitedGarden) {
                 visitedGarden = true;
@@ -686,7 +716,7 @@ public:
                     currentSpeaker = L"나레이션";
                     currentExpression = EXPR_IDLE;
                     setDialogue(L"응접실 '빅토리아 양에 대해서' 질문이 해금되었습니다.", false);
-                    showNotice(L"새 질문 해금", L"응접실: 빅토리아 양에 대해서", true);
+                    showNotice(L"새 질문 해금", L"응접실 · 빅토리아 양에 대해서", true);
                     notifyBgCheck();
                 });
             } else {
@@ -713,7 +743,7 @@ public:
                 };
                 applySequenceLine(0);
             }
-        } else if (locIndex == 3) { // 하인들의 침소
+        } else if (locIndex == 3) {
             currentLocation = LOC_SERVANTS;
             if (!visitedServants) {
                 visitedServants = true;
@@ -736,10 +766,10 @@ public:
                 currentExpression = EXPR_IDLE;
                 setDialogue(L"어찌 됐든 궁금한 사항이 있다면 다른 하인들한테 묻지 말고 저에게 질문해 주십시오.", false);
             }
-        } else if (locIndex == 4) { // 오후 5시 추리
+        } else if (locIndex == 4) {
             if (!discussedChamberlain) {
                 closeModal();
-                showNotice(L"아직 잠겨 있습니다", L"하인들의 침소에서 체임벌린 정보를 얻고 응접실에서 대화하세요.", false);
+                showNotice(L"잠긴 항목", L"하인들의 침소와 응접실 체임벌린 대화를 먼저 진행하세요.", false);
                 return;
             }
             startAfternoonDeduction();
@@ -797,10 +827,9 @@ public:
             if (index >= 12) g_audio.playBgm(L"assets/music/Beneath_the_Iron_Bridge.mp3");
             else g_audio.playBgm(L"assets/music/Before_the_City_Wakes.mp3");
 
-            if (line.expression == EXPR_SHOCKED || line.expression == EXPR_OBJECTION) {
-                if (line.playBeep) g_audio.playShockSting();
-            } else if (line.playBeep) {
-                g_audio.playEvidenceUnlock();
+            if (line.playBeep) {
+                if (line.expression == EXPR_SHOCKED || line.expression == EXPR_OBJECTION) g_audio.playShockSting();
+                else g_audio.playEvidenceUnlock();
             }
         }
     }
@@ -880,7 +909,7 @@ public:
             curActiveChar = CHAR_LUCIEN;
             currentExpression = EXPR_THINKING;
             setDialogue(L"하인들의 침소에서 발레리아 여사와 이야기를 나누고 오게.", false);
-            showNotice(L"잠긴 질문", L"하인들의 침소 '아서 각하에 대해서'를 먼저 확인하세요.", false);
+            showNotice(L"잠긴 질문", L"하인들의 침소 '아서 각하에 대해서'를 확인하세요.", false);
             return;
         }
 
@@ -905,7 +934,7 @@ public:
                 curActiveChar = CHAR_NONE;
                 currentSpeaker = L"나레이션";
                 currentExpression = EXPR_THINKING;
-                setDialogue(L"오후 5시 추리 세션이 해금되었습니다. 남은 단서를 더 조사하거나 [6] 오후 5시 추리 시작을 선택하세요.", false);
+                setDialogue(L"오후 5시 추리 세션이 해금되었습니다. 남은 단서를 더 조사하거나 [6] 오후 5시 AI 추리 시작을 선택하세요.", false);
                 showNotice(L"추리 해금", L"언제든 오후 5시 추리를 시작할 수 있습니다.", false);
             } else {
                 currentLocation = LOC_RECEPTION;
@@ -928,7 +957,7 @@ public:
         if (unlockChamberlain && !unlockedChamberlainTopic) {
             unlockedChamberlainTopic = true;
         }
-        startSequence(seq, [this, index, unlockChamberlain]() {
+        startSequence(seq, [this, unlockChamberlain]() {
             explicitBg = BG_AUTO;
             currentLocation = LOC_SERVANTS;
             currentMode = MODE_SERVANTS_MENU;
@@ -939,7 +968,7 @@ public:
             currentExpression = EXPR_IDLE;
             setDialogue(L"어찌 됐든 궁금한 사항이 있다면 다른 하인들한테 묻지 말고 저에게 질문해 주십시오.", false);
             if (unlockChamberlain) {
-                showNotice(L"새 질문 해금", L"응접실: 앤드루 체임벌린에 대해서", true);
+                showNotice(L"새 질문 해금", L"응접실 · 앤드루 체임벌린에 대해서", true);
             }
             notifyBgCheck();
         });
@@ -1133,18 +1162,138 @@ public:
 GameEngine g_game;
 int g_hoverId = -1;
 
-// Hover IDs:
-// 100..104: Top HUD buttons (Move, Backlog, Record, Save, Mute)
-// 200..210: Active Choice / Title / Complete / Modal buttons
-// 300..320: List items in Court Record
-
 HWND g_hMainWindow = NULL;
 HWND g_hwndDeductionEdit = NULL;
 static WNDPROC g_oldEditProc = NULL;
 
 // ============================================================================
-// Graphics Helpers (Cover Fit, Rounded Rect, Victorian Panel, Character)
+// Dark Windows Title Bar Helper
 // ============================================================================
+static void enableDarkTitleBar(HWND hWnd) {
+    HMODULE hDwm = LoadLibraryW(L"dwmapi.dll");
+    if (!hDwm) return;
+    typedef HRESULT (WINAPI *DwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
+    auto fn = (DwmSetAttrFn)GetProcAddress(hDwm, "DwmSetWindowAttribute");
+    if (fn) {
+        BOOL dark = TRUE;
+        if (FAILED(fn(hWnd, 20, &dark, sizeof(dark)))) {
+            fn(hWnd, 19, &dark, sizeof(dark));
+        }
+    }
+    FreeLibrary(hDwm);
+}
+
+// ============================================================================
+// Graphics Primitives
+// ============================================================================
+void addRoundRect(GraphicsPath& path, int x, int y, int w, int h, int r) {
+    int d = r * 2;
+    if (d > w) d = w;
+    if (d > h) d = h;
+    if (d <= 0) {
+        path.AddRectangle(Rect(x, y, w, h));
+        return;
+    }
+    path.AddArc(x, y, d, d, 180, 90);
+    path.AddArc(x + w - d, y, d, d, 270, 90);
+    path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+    path.AddArc(x, y + h - d, d, d, 90, 90);
+    path.CloseFigure();
+}
+
+void fillRoundRect(Graphics& g, int x, int y, int w, int h, int r, Color fill) {
+    GraphicsPath path;
+    addRoundRect(path, x, y, w, h, r);
+    SolidBrush b(fill);
+    g.FillPath(&b, &path);
+}
+
+void fillRoundRectGrad(Graphics& g, int x, int y, int w, int h, int r, Color topC, Color botC) {
+    GraphicsPath path;
+    addRoundRect(path, x, y, w, h, r);
+    LinearGradientBrush lb(Point(x, y), Point(x, y + h), topC, botC);
+    g.FillPath(&lb, &path);
+}
+
+void drawRoundRectBorder(Graphics& g, int x, int y, int w, int h, int r, Color stroke, float width = 1.0f) {
+    GraphicsPath path;
+    addRoundRect(path, x, y, w, h, r);
+    Pen p(stroke, width);
+    g.DrawPath(&p, &path);
+}
+
+void drawRoundRectBrassBorder(Graphics& g, int x, int y, int w, int h, int r, Color topC, Color botC, float width = 1.4f) {
+    GraphicsPath path;
+    addRoundRect(path, x, y, w, h, r);
+    LinearGradientBrush lb(Point(x, y), Point(x, y + h), topC, botC);
+    Pen p(&lb, width);
+    g.DrawPath(&p, &path);
+}
+
+void drawDiamond(Graphics& g, int cx, int cy, int r, Color c) {
+    Point pts[4] = { Point(cx, cy - r), Point(cx + r, cy), Point(cx, cy + r), Point(cx - r, cy) };
+    SolidBrush b(c);
+    g.FillPolygon(&b, pts, 4);
+}
+
+void drawOrnamentalRule(Graphics& g, int x1, int x2, int y, Color lineC, Color diamondC) {
+    Pen p(lineC, 1.0f);
+    int mid = (x1 + x2) / 2;
+    g.DrawLine(&p, x1, y, mid - 8, y);
+    g.DrawLine(&p, mid + 8, y, x2, y);
+    drawDiamond(g, mid, y, 4, diamondC);
+}
+
+void drawCornerFlourish(Graphics& g, int x, int y, int size, int corner, Color color) {
+    Pen p(color, 1.3f);
+    if (corner == 0) {
+        g.DrawLine(&p, x, y + size, x, y);
+        g.DrawLine(&p, x, y, x + size, y);
+    } else if (corner == 1) {
+        g.DrawLine(&p, x, y + size, x, y);
+        g.DrawLine(&p, x, y, x - size, y);
+    } else if (corner == 2) {
+        g.DrawLine(&p, x, y - size, x, y);
+        g.DrawLine(&p, x, y, x + size, y);
+    } else {
+        g.DrawLine(&p, x, y - size, x, y);
+        g.DrawLine(&p, x, y, x - size, y);
+    }
+}
+
+void drawRadialGlow(Graphics& g, int cx, int cy, int rx, int ry, Color centerClr) {
+    GraphicsPath path;
+    path.AddEllipse(cx - rx, cy - ry, rx * 2, ry * 2);
+    PathGradientBrush pgb(&path);
+    pgb.SetCenterColor(centerClr);
+    Color surround(0, centerClr.GetR(), centerClr.GetG(), centerClr.GetB());
+    int cnt = 1;
+    pgb.SetSurroundColors(&surround, &cnt);
+    g.FillPath(&pgb, &path);
+}
+
+void drawTextCentered(Graphics& g, const std::wstring& s, const Gdiplus::Font& f, const RectF& r, Color c) {
+    StringFormat sf;
+    sf.SetAlignment(StringAlignmentCenter);
+    sf.SetLineAlignment(StringAlignmentCenter);
+    SolidBrush b(c);
+    g.DrawString(s.c_str(), -1, &f, r, &sf, &b);
+}
+
+void drawTextLeft(Graphics& g, const std::wstring& s, const Gdiplus::Font& f, const RectF& r, Color c) {
+    StringFormat sf;
+    sf.SetAlignment(StringAlignmentNear);
+    sf.SetLineAlignment(StringAlignmentCenter);
+    sf.SetTrimming(StringTrimmingEllipsisCharacter);
+    SolidBrush b(c);
+    g.DrawString(s.c_str(), -1, &f, r, &sf, &b);
+}
+
+void drawTextPt(Graphics& g, const std::wstring& s, const Gdiplus::Font& f, float x, float y, Color c) {
+    SolidBrush b(c);
+    g.DrawString(s.c_str(), -1, &f, PointF(x, y), &b);
+}
+
 void drawImageCover(Graphics& g, Image* img, int x, int y, int w, int h, float alpha = 1.0f) {
     if (!img || w <= 0 || h <= 0) return;
     int iw = (int)img->GetWidth();
@@ -1180,128 +1329,111 @@ void drawImageCover(Graphics& g, Image* img, int x, int y, int w, int h, float a
     }
 }
 
-void drawSprite(Graphics& g, Image* img, int x, int y, int w, int h, bool flipX, bool dimmed) {
+void drawImageCoverRounded(Graphics& g, Image* img, int x, int y, int w, int h, int r) {
+    GraphicsState st = g.Save();
+    GraphicsPath clip;
+    addRoundRect(clip, x, y, w, h, r);
+    g.SetClip(&clip, CombineModeIntersect);
+    drawImageCover(g, img, x, y, w, h, 1.0f);
+    g.Restore(st);
+}
+
+void drawSpriteFocused(Graphics& g, Image* img, int x, int y, int w, int h, bool flipX, float focus) {
     if (!img) return;
     int iw = (int)img->GetWidth();
     int ih = (int)img->GetHeight();
 
-    ImageAttributes imgAttr;
-    if (dimmed) {
-        ColorMatrix cm = {
-            0.52f, 0.0f,  0.0f,  0.0f, 0.0f,
-            0.0f,  0.52f, 0.0f,  0.0f, 0.0f,
-            0.0f,  0.0f,  0.56f, 0.0f, 0.0f,
-            0.0f,  0.0f,  0.0f,  0.88f, 0.0f,
-            0.0f,  0.0f,  0.0f,  0.0f, 1.0f
-        };
-        imgAttr.SetColorMatrix(&cm, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
-    }
+    float bright = 0.50f + 0.50f * focus;
+    float alpha = 0.86f + 0.14f * focus;
+    ImageAttributes attr;
+    ColorMatrix cm = {
+        bright, 0.0f,   0.0f,   0.0f,  0.0f,
+        0.0f,   bright, 0.0f,   0.0f,  0.0f,
+        0.0f,   0.0f,   bright * (0.98f + 0.02f * focus), 0.0f, 0.0f,
+        0.0f,   0.0f,   0.0f,   alpha, 0.0f,
+        0.0f,   0.0f,   0.0f,   0.0f,  1.0f
+    };
+    attr.SetColorMatrix(&cm, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
 
     if (flipX) {
         Point destPts[3] = { Point(x + w, y), Point(x, y), Point(x + w, y + h) };
-        g.DrawImage(img, destPts, 3, 0, 0, iw, ih, UnitPixel, dimmed ? &imgAttr : NULL);
+        g.DrawImage(img, destPts, 3, 0, 0, iw, ih, UnitPixel, &attr);
     } else {
         Rect dest(x, y, w, h);
-        g.DrawImage(img, dest, 0, 0, iw, ih, UnitPixel, dimmed ? &imgAttr : NULL);
+        g.DrawImage(img, dest, 0, 0, iw, ih, UnitPixel, &attr);
     }
 }
 
-void addRoundRect(GraphicsPath& path, int x, int y, int w, int h, int r) {
-    int d = r * 2;
-    if (d > w) d = w;
-    if (d > h) d = h;
-    path.AddArc(x, y, d, d, 180, 90);
-    path.AddArc(x + w - d, y, d, d, 270, 90);
-    path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
-    path.AddArc(x, y + h - d, d, d, 90, 90);
-    path.CloseFigure();
+void drawVictorianSurface(Graphics& g, int x, int y, int w, int h, int r, Color topC, Color botC, bool showFlourish) {
+    // Soft ambient shadow
+    fillRoundRect(g, x + 2, y + 6, w, h, r, Color(95, 0, 0, 0));
+    // Vertical velvet gradient
+    fillRoundRectGrad(g, x, y, w, h, r, topC, botC);
+    // Subtle top specular highlight
+    Pen spec(Color(55, 255, 232, 168), 1.0f);
+    g.DrawLine(&spec, x + r, y + 1, x + w - r, y + 1);
+    // Outer brass gradient border
+    drawRoundRectBrassBorder(g, x, y, w, h, r, Color(235, 224, 186, 102), Color(190, 134, 98, 44), 1.5f);
+    // Delicate inner hairline
+    drawRoundRectBorder(g, x + 5, y + 5, w - 10, h - 10, std::max(2, r - 3), Color(62, 222, 188, 98), 1.0f);
+    if (showFlourish) {
+        Color fc(185, 232, 198, 110);
+        drawCornerFlourish(g, x + 10, y + 10, 12, 0, fc);
+        drawCornerFlourish(g, x + w - 10, y + 10, 12, 1, fc);
+        drawCornerFlourish(g, x + 10, y + h - 10, 12, 2, fc);
+        drawCornerFlourish(g, x + w - 10, y + h - 10, 12, 3, fc);
+    }
 }
 
-void fillRoundRect(Graphics& g, int x, int y, int w, int h, int r, Color fill) {
-    GraphicsPath path;
-    addRoundRect(path, x, y, w, h, r);
-    SolidBrush b(fill);
-    g.FillPath(&b, &path);
-}
-
-void drawRoundRectBorder(Graphics& g, int x, int y, int w, int h, int r, Color stroke, float width = 1.0f) {
-    GraphicsPath path;
-    addRoundRect(path, x, y, w, h, r);
-    Pen p(stroke, width);
-    g.DrawPath(&p, &path);
-}
-
-void drawCornerFlourish(Graphics& g, int x, int y, int size, int corner, Color color) {
-    Pen p(color, 1.3f);
-    if (corner == 0) {
-        g.DrawLine(&p, x, y + size, x, y);
-        g.DrawLine(&p, x, y, x + size, y);
-    } else if (corner == 1) {
-        g.DrawLine(&p, x, y + size, x, y);
-        g.DrawLine(&p, x, y, x - size, y);
-    } else if (corner == 2) {
-        g.DrawLine(&p, x, y - size, x, y);
-        g.DrawLine(&p, x, y, x + size, y);
+void drawButton(Graphics& g, const UiRect& r, const wchar_t* label, bool hovered, bool primary, bool disabled, Gdiplus::Font& font) {
+    int dx = (hovered && !disabled) ? 0 : 0;
+    Color topC, botC, bdrT, bdrB, txtC;
+    if (disabled) {
+        topC = Color(150, 26, 22, 28);
+        botC = Color(150, 18, 16, 22);
+        bdrT = Color(85, 112, 104, 98);
+        bdrB = Color(75, 86, 80, 76);
+        txtC = Color(140, 160, 152, 144);
+    } else if (primary) {
+        topC = hovered ? Color(248, 118, 84, 38) : Color(240, 84, 58, 28);
+        botC = hovered ? Color(248, 78, 52, 24)  : Color(240, 52, 35, 18);
+        bdrT = hovered ? Color(255, 250, 224, 145) : Color(240, 228, 188, 98);
+        bdrB = Color(220, 152, 112, 46);
+        txtC = Color(255, 255, 246, 220);
     } else {
-        g.DrawLine(&p, x, y - size, x, y);
-        g.DrawLine(&p, x, y, x - size, y);
+        topC = hovered ? Color(238, 58, 46, 56) : Color(215, 32, 26, 36);
+        botC = hovered ? Color(238, 38, 30, 40) : Color(215, 20, 16, 24);
+        bdrT = hovered ? Color(245, 232, 198, 110) : Color(145, 186, 152, 78);
+        bdrB = Color(115, 120, 94, 48);
+        txtC = hovered ? Color(255, 255, 250, 238) : Color(235, 232, 222, 206);
     }
+    fillRoundRectGrad(g, r.x + dx, r.y, r.w, r.h, 7, topC, botC);
+    if (hovered && !disabled) {
+        Pen glow(Color(75, 255, 226, 140), 1.0f);
+        g.DrawLine(&glow, r.x + 8, r.y + 1, r.x + r.w - 8, r.y + 1);
+    }
+    drawRoundRectBrassBorder(g, r.x + dx, r.y, r.w, r.h, 7, bdrT, bdrB, hovered && !disabled ? 1.5f : 1.0f);
+    drawTextCentered(g, label, font, RectF((REAL)(r.x + dx), (REAL)r.y, (REAL)r.w, (REAL)r.h), txtC);
 }
 
-void drawDialoguePanel(Graphics& g, int x, int y, int w, int h) {
-    // 은은한 드롭 섀도우
-    fillRoundRect(g, x + 2, y + 4, w, h, 10, Color(110, 0, 0, 0));
-    // 다크 벨벳 반투명 배경
-    fillRoundRect(g, x, y, w, h, 10, Color(232, 14, 13, 19));
-    // 외곽 황동 보더
-    drawRoundRectBorder(g, x, y, w, h, 10, Color(235, 200, 165, 65), 1.6f);
-    // 내부 미세 라인
-    drawRoundRectBorder(g, x + 5, y + 5, w - 10, h - 10, 7, Color(90, 212, 175, 55), 1.0f);
-    // 네 모서리 절제된 오너먼트
-    Color cGold(210, 232, 198, 95);
-    drawCornerFlourish(g, x + 10, y + 10, 12, 0, cGold);
-    drawCornerFlourish(g, x + w - 10, y + 10, 12, 1, cGold);
-    drawCornerFlourish(g, x + 10, y + h - 10, 12, 2, cGold);
-    drawCornerFlourish(g, x + w - 10, y + h - 10, 12, 3, cGold);
-}
-
-void drawModalPanel(Graphics& g, int x, int y, int w, int h) {
-    fillRoundRect(g, x + 4, y + 8, w, h, 12, Color(140, 0, 0, 0));
-    fillRoundRect(g, x, y, w, h, 12, Color(246, 18, 16, 22));
-    drawRoundRectBorder(g, x, y, w, h, 12, Color(235, 205, 170, 65), 1.6f);
-    drawRoundRectBorder(g, x + 5, y + 5, w - 10, h - 10, 9, Color(75, 212, 175, 55), 1.0f);
-}
-
-static inline void drawTextStr(Graphics& g, const std::wstring& s, const Gdiplus::Font& f, const RectF& r, const StringFormat* sf, Color c) {
-    SolidBrush b(c);
-    g.DrawString(s.c_str(), -1, &f, r, sf, &b);
-}
-
-static inline void drawTextPt(Graphics& g, const std::wstring& s, const Gdiplus::Font& f, const PointF& pt, Color c) {
-    SolidBrush b(c);
-    g.DrawString(s.c_str(), -1, &f, pt, &b);
-}
-
-void drawPillButton(Graphics& g, const UiRect& r, const wchar_t* label, bool hovered, Color baseBg, Color hoverBg, Color border, Color textClr, Gdiplus::Font& font) {
-    fillRoundRect(g, r.x, r.y, r.w, r.h, 7, hovered ? hoverBg : baseBg);
-    drawRoundRectBorder(g, r.x, r.y, r.w, r.h, 7, hovered ? Color(255, 245, 215, 120) : border, hovered ? 1.4f : 1.0f);
-    StringFormat sf;
-    sf.SetAlignment(StringAlignmentCenter);
-    sf.SetLineAlignment(StringAlignmentCenter);
-    SolidBrush tb(hovered ? Color(255, 255, 252, 240) : textClr);
-    RectF rf((REAL)r.x, (REAL)r.y, (REAL)r.w, (REAL)r.h);
-    g.DrawString(label, -1, &font, rf, &sf, &tb);
+void drawCloseButton(Graphics& g, const UiRect& r, bool hovered, Gdiplus::Font& font) {
+    Color topC = hovered ? Color(248, 148, 50, 58) : Color(220, 88, 32, 38);
+    Color botC = hovered ? Color(248, 102, 34, 42) : Color(220, 58, 22, 26);
+    Color bdrT = hovered ? Color(255, 242, 148, 152) : Color(190, 196, 98, 104);
+    fillRoundRectGrad(g, r.x, r.y, r.w, r.h, 7, topC, botC);
+    drawRoundRectBrassBorder(g, r.x, r.y, r.w, r.h, 7, bdrT, Color(150, 128, 54, 58), hovered ? 1.4f : 1.0f);
+    drawTextCentered(g, L"닫기  Esc", font, RectF((REAL)r.x, (REAL)r.y, (REAL)r.w, (REAL)r.h), Color(255, 250, 236, 234));
 }
 
 Color getSpeakerAccent(const std::wstring& speaker) {
-    if (speaker == L"루시엔") return Color(255, 212, 175, 65);
-    if (speaker == L"나") return Color(255, 86, 138, 204);
-    if (speaker == L"켈러 경감") return Color(255, 205, 118, 56);
-    if (speaker == L"발레리아") return Color(255, 168, 98, 178);
-    if (speaker == L"빅토리아") return Color(255, 218, 108, 138);
-    if (speaker == L"윌리엄") return Color(255, 72, 168, 132);
-    if (speaker == L"신문 기사" || speaker == L"메모 추가") return Color(255, 205, 84, 72);
-    return Color(255, 160, 155, 145);
+    if (speaker == L"루시엔") return Color(255, 222, 182, 78);
+    if (speaker == L"나") return Color(255, 96, 148, 212);
+    if (speaker == L"켈러 경감") return Color(255, 214, 128, 66);
+    if (speaker == L"발레리아") return Color(255, 178, 108, 192);
+    if (speaker == L"빅토리아") return Color(255, 224, 118, 148);
+    if (speaker == L"윌리엄") return Color(255, 82, 178, 140);
+    if (speaker == L"신문 기사" || speaker == L"메모 추가") return Color(255, 214, 96, 86);
+    return Color(255, 168, 160, 148);
 }
 
 std::wstring getSpeakerNameOfChar(CharacterId id) {
@@ -1317,40 +1449,45 @@ std::wstring getSpeakerNameOfChar(CharacterId id) {
     }
 }
 
-void drawCharacterPortrait(Graphics& g, CharacterId id, YakumoExpression expr, bool onLeft, bool isActive) {
+void drawCharacterPortrait(Graphics& g, CharacterId id, YakumoExpression expr, bool onLeft, float focus, bool tightForChoices) {
     if (id == CHAR_NONE) return;
     Image* img = g_game.getCharacterImage(id, expr);
     if (!img) return;
 
-    // 896x1200 비율 유지 (0.7467)
-    int charH = 540;
+    int charH = tightForChoices ? 500 : 540;
     int charW = (int)(charH * ((float)img->GetWidth() / (float)img->GetHeight()));
-    int lift = isActive ? -10 : 0;
-    int x = onLeft ? 68 : (VIEW_W - 68 - charW);
+    int lift = (int)(-10.0f * focus);
+    int margin = tightForChoices ? 24 : 58;
+    int x = onLeft ? margin : (VIEW_W - margin - charW);
     int y = VIEW_H - charH + 30 + lift;
 
-    // 루시엔은 왼쪽을 향해 정면/오른쪽 포인트(원본이 오른쪽을 향함), 나머지는 원본이 왼쪽을 향함
+    if (focus > 0.35f) {
+        drawRadialGlow(g, x + charW / 2, y + charH / 3, charW / 2 + 40, charH / 2,
+            Color((BYTE)(48 * focus), 255, 206, 128));
+    }
+
     bool flipX = (id == CHAR_LUCIEN) ? !onLeft : onLeft;
-    drawSprite(g, img, x, y, charW, charH, flipX, !isActive);
+    drawSpriteFocused(g, img, x, y, charW, charH, flipX, focus);
 }
 
 // ============================================================================
 // Dynamic Layout Calculations
 // ============================================================================
 struct TopHudButtons {
-    UiRect move, backlog, record, save, mute;
+    UiRect bar, move, backlog, record, save, mute;
 };
 
 TopHudButtons getTopHudButtons() {
     TopHudButtons b;
-    int y = 10, h = 34, gap = 8;
+    int h = 32, y = 9;
     int curX = VIEW_W - 24;
-
-    b.mute    = { curX - 88,  y, 88,  h }; curX = b.mute.x - gap;
-    b.save    = { curX - 110, y, 110, h }; curX = b.save.x - gap;
-    b.record  = { curX - 116, y, 116, h }; curX = b.record.x - gap;
-    b.backlog = { curX - 102, y, 102, h }; curX = b.backlog.x - gap;
-    b.move    = { curX - 116, y, 116, h };
+    b.mute    = { curX - 88,  y, 88,  h }; curX = b.mute.x - 2;
+    b.save    = { curX - 88,  y, 88,  h }; curX = b.save.x - 2;
+    b.record  = { curX - 96,  y, 96,  h }; curX = b.record.x - 2;
+    b.backlog = { curX - 78,  y, 78,  h }; curX = b.backlog.x - 2;
+    b.move    = { curX - 110, y, 110, h };
+    int leftEdge = g_game.isDetectivePart() ? b.move.x : b.backlog.x;
+    b.bar = { leftEdge - 6, y - 2, (b.mute.x + b.mute.w + 6) - (leftEdge - 6), h + 4 };
     return b;
 }
 
@@ -1358,55 +1495,62 @@ struct ChoiceEntry {
     std::wstring key;
     std::wstring label;
     std::wstring badge;
+    std::wstring hint;
     Color badgeColor;
+    bool done = false;
     bool locked = false;
     bool highlight = false;
-    int actionId = 0; // 0..N
+    bool isNav = false;
+    int actionId = 0;
 };
 
 std::vector<ChoiceEntry> buildCurrentChoices() {
     std::vector<ChoiceEntry> list;
     if (g_game.currentMode == MODE_RECEPTION_MENU) {
-        list.push_back({ L"1", L"서류의 내용은 어떤가요?", g_game.topicDoneReception[0] ? L"완료" : L"", Color(255, 88, 198, 138), false, false, 0 });
-        list.push_back({ L"2", L"켈러 경감과 아는 사이신가요?", g_game.topicDoneReception[1] ? L"완료" : L"", Color(255, 88, 198, 138), false, false, 1 });
+        list.push_back({ L"1", L"서류의 내용은 어떤가요?", g_game.topicDoneReception[0] ? L"✓ 완료" : L"", L"", Theme::Emerald(), g_game.topicDoneReception[0], false, false, false, 0 });
+        list.push_back({ L"2", L"켈러 경감과 아는 사이신가요?", g_game.topicDoneReception[1] ? L"✓ 완료" : L"", L"", Theme::Emerald(), g_game.topicDoneReception[1], false, false, false, 1 });
         list.push_back({ L"3", L"빅토리아 양에 대해서",
-            !g_game.unlockedVictoriaTopic ? L"잠김" : (g_game.topicDoneReception[2] ? L"완료" : L"신규"),
-            !g_game.unlockedVictoriaTopic ? Color(255, 160, 145, 135) : (g_game.topicDoneReception[2] ? Color(255, 88, 198, 138) : Color(255, 245, 200, 90)),
-            !g_game.unlockedVictoriaTopic, false, 2 });
-        list.push_back({ L"4", L"베네딕트 씨에 대해서", g_game.topicDoneReception[3] ? L"완료" : L"", Color(255, 88, 198, 138), false, false, 3 });
+            !g_game.unlockedVictoriaTopic ? L"잠김" : (g_game.topicDoneReception[2] ? L"✓ 완료" : L"NEW"),
+            !g_game.unlockedVictoriaTopic ? L"정원 방문 필요" : L"",
+            !g_game.unlockedVictoriaTopic ? Theme::Muted() : (g_game.topicDoneReception[2] ? Theme::Emerald() : Theme::Amber()),
+            g_game.topicDoneReception[2], !g_game.unlockedVictoriaTopic, false, false, 2 });
+        list.push_back({ L"4", L"베네딕트 씨에 대해서", g_game.topicDoneReception[3] ? L"✓ 완료" : L"", L"", Theme::Emerald(), g_game.topicDoneReception[3], false, false, false, 3 });
         list.push_back({ L"5", L"앤드루 체임벌린에 대해서",
-            !g_game.unlockedChamberlainTopic ? L"잠김" : (g_game.topicDoneReception[4] ? L"완료" : L"신규"),
-            !g_game.unlockedChamberlainTopic ? Color(255, 160, 145, 135) : (g_game.topicDoneReception[4] ? Color(255, 88, 198, 138) : Color(255, 245, 200, 90)),
-            !g_game.unlockedChamberlainTopic, false, 4 });
+            !g_game.unlockedChamberlainTopic ? L"잠김" : (g_game.topicDoneReception[4] ? L"✓ 완료" : L"NEW"),
+            !g_game.unlockedChamberlainTopic ? L"하인 침소 탐문 필요" : L"",
+            !g_game.unlockedChamberlainTopic ? Theme::Muted() : (g_game.topicDoneReception[4] ? Theme::Emerald() : Theme::Amber()),
+            g_game.topicDoneReception[4], !g_game.unlockedChamberlainTopic, false, false, 4 });
         if (g_game.discussedChamberlain && g_game.deductionStep < 3) {
-            list.push_back({ L"6", L"오후 5시 AI 추리 시작", L"진행", Color(255, 255, 215, 100), false, true, 10 });
+            list.push_back({ L"6", L"오후 5시 AI 추리 시작", L"추리", L"", Theme::BrassLight(), false, false, true, false, 10 });
         }
-        list.push_back({ L"M", L"다른 장소로 이동", L"", Color(255, 212, 175, 55), false, false, 99 });
+        list.push_back({ L"M", L"다른 장소로 이동", L"", L"", Theme::BrassMid(), false, false, false, true, 99 });
     } else if (g_game.currentMode == MODE_SERVANTS_MENU) {
-        list.push_back({ L"1", L"오늘 사건에 대해서", g_game.topicDoneServants[0] ? L"완료" : L"", Color(255, 88, 198, 138), false, false, 0 });
-        list.push_back({ L"2", L"경찰을 믿지 않는 이유", g_game.topicDoneServants[1] ? L"완료" : L"", Color(255, 88, 198, 138), false, false, 1 });
-        list.push_back({ L"3", L"사건 신고의 경위", g_game.topicDoneServants[2] ? L"완료" : L"", Color(255, 88, 198, 138), false, false, 2 });
-        list.push_back({ L"4", L"아서 각하에 대해서", g_game.topicDoneServants[3] ? L"완료" : L"", Color(255, 88, 198, 138), false, false, 3 });
-        list.push_back({ L"M", L"다른 장소로 이동", L"", Color(255, 212, 175, 55), false, false, 99 });
+        list.push_back({ L"1", L"오늘 사건에 대해서", g_game.topicDoneServants[0] ? L"✓ 완료" : L"", L"", Theme::Emerald(), g_game.topicDoneServants[0], false, false, false, 0 });
+        list.push_back({ L"2", L"경찰을 믿지 않는 이유", g_game.topicDoneServants[1] ? L"✓ 완료" : L"", L"", Theme::Emerald(), g_game.topicDoneServants[1], false, false, false, 1 });
+        list.push_back({ L"3", L"사건 신고의 경위", g_game.topicDoneServants[2] ? L"✓ 완료" : L"", L"", Theme::Emerald(), g_game.topicDoneServants[2], false, false, false, 2 });
+        list.push_back({ L"4", L"아서 각하에 대해서", g_game.topicDoneServants[3] ? L"✓ 완료" : L"", L"", Theme::Emerald(), g_game.topicDoneServants[3], false, false, false, 3 });
+        list.push_back({ L"M", L"다른 장소로 이동", L"", L"", Theme::BrassMid(), false, false, false, true, 99 });
     } else if (g_game.currentMode == MODE_STUDY_MENU) {
-        list.push_back({ L"1", L"아서 각하의 초상화 조사", g_game.studyExamined[0] ? L"확인" : L"", Color(255, 88, 198, 138), false, false, 0 });
-        list.push_back({ L"2", L"마스킹 테이프 조사", g_game.studyExamined[1] ? L"확인" : L"", Color(255, 88, 198, 138), false, false, 1 });
-        list.push_back({ L"3", L"서재 출입문 조사", g_game.studyExamined[2] ? L"확인" : L"", Color(255, 88, 198, 138), false, false, 2 });
-        list.push_back({ L"4", L"대형 창문 조사", g_game.studyExamined[3] ? L"확인" : L"", Color(255, 88, 198, 138), false, false, 3 });
-        list.push_back({ L"M", L"다른 장소로 이동", L"", Color(255, 212, 175, 55), false, false, 99 });
+        list.push_back({ L"1", L"아서 각하의 초상화 조사", g_game.studyExamined[0] ? L"✓ 확인" : L"", L"", Theme::Emerald(), g_game.studyExamined[0], false, false, false, 0 });
+        list.push_back({ L"2", L"마스킹 테이프 조사", g_game.studyExamined[1] ? L"✓ 확인" : L"", L"", Theme::Emerald(), g_game.studyExamined[1], false, false, false, 1 });
+        list.push_back({ L"3", L"서재 출입문 조사", g_game.studyExamined[2] ? L"✓ 확인" : L"", L"", Theme::Emerald(), g_game.studyExamined[2], false, false, false, 2 });
+        list.push_back({ L"4", L"대형 창문 조사", g_game.studyExamined[3] ? L"✓ 확인" : L"", L"", Theme::Emerald(), g_game.studyExamined[3], false, false, false, 3 });
+        list.push_back({ L"M", L"다른 장소로 이동", L"", L"", Theme::BrassMid(), false, false, false, true, 99 });
     }
     return list;
 }
 
 UiRect getChoiceRect(int idx, int total) {
-    int cw = 480;
-    int ch = 46;
-    int gap = 9;
-    int totalH = total * ch + (total - 1) * gap;
-    int startY = 82 + (396 - totalH) / 2;
-    if (startY < 74) startY = 74;
+    int cw = 432;
+    int ch = 44;
+    int gap = 7;
+    int headerH = 38;
+    int navExtra = (idx == total - 1) ? 10 : 0;
+    int panelH = headerH + 14 + total * ch + (total - 1) * gap + 10 + 16;
+    int panelTop = 76 + (414 - panelH) / 2;
+    if (panelTop < 64) panelTop = 64;
     int cx = (VIEW_W - cw) / 2;
-    return { cx, startY + idx * (ch + gap), cw, ch };
+    return { cx, panelTop + headerH + 12 + idx * (ch + gap) + navExtra, cw, ch };
 }
 
 void executeChoiceAction(int actionId) {
@@ -1418,13 +1562,9 @@ void executeChoiceAction(int actionId) {
         g_game.startAfternoonDeduction();
         return;
     }
-    if (g_game.currentMode == MODE_RECEPTION_MENU) {
-        g_game.triggerReceptionTopic(actionId);
-    } else if (g_game.currentMode == MODE_SERVANTS_MENU) {
-        g_game.triggerServantsTopic(actionId);
-    } else if (g_game.currentMode == MODE_STUDY_MENU) {
-        g_game.triggerStudyExamine(actionId);
-    }
+    if (g_game.currentMode == MODE_RECEPTION_MENU) g_game.triggerReceptionTopic(actionId);
+    else if (g_game.currentMode == MODE_SERVANTS_MENU) g_game.triggerServantsTopic(actionId);
+    else if (g_game.currentMode == MODE_STUDY_MENU) g_game.triggerStudyExamine(actionId);
 }
 
 void triggerSubmitDeduction(HWND hWnd) {
@@ -1436,7 +1576,7 @@ void triggerSubmitDeduction(HWND hWnd) {
     while (!inputStr.empty() && (inputStr.back() == L' ' || inputStr.back() == L'\t' || inputStr.back() == L'\r' || inputStr.back() == L'\n')) inputStr.pop_back();
 
     if (inputStr.empty()) {
-        g_game.showNotice(L"추리 미입력", L"입력란에 추리 내용을 작성한 뒤 제출하세요.", false, 110);
+        g_game.showNotice(L"추리 미입력", L"입력란에 추리 내용을 작성한 뒤 제출하세요.", false, 120);
         InvalidateRect(hWnd, NULL, FALSE);
         return;
     }
@@ -1448,9 +1588,7 @@ LRESULT CALLBACK DeductionEditSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, L
         SendMessage(GetParent(hWnd), WM_COMMAND, MAKEWPARAM(1001, 1), (LPARAM)hWnd);
         return 0;
     }
-    if (msg == WM_CHAR && wParam == VK_RETURN) {
-        return 0;
-    }
+    if (msg == WM_CHAR && wParam == VK_RETURN) return 0;
     return CallWindowProc(g_oldEditProc, hWnd, msg, wParam, lParam);
 }
 
@@ -1460,117 +1598,168 @@ LRESULT CALLBACK DeductionEditSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, L
 void renderTitleScreen(Graphics& g) {
     drawImageCover(g, g_game.imgBgOffice.get(), 0, 0, VIEW_W, VIEW_H, 1.0f);
 
-    // 좌->우 그라데이션 비네트
-    LinearGradientBrush grad(Point(0, 0), Point(VIEW_W, 0), Color(235, 11, 10, 15), Color(95, 11, 10, 15));
-    g.FillRectangle(&grad, 0, 0, VIEW_W, VIEW_H);
+    // 좌측 텍스트 영역을 선명하게 띄우는 다단계 비네트
+    LinearGradientBrush leftGrad(Point(0, 0), Point(760, 0), Color(246, 10, 8, 13), Color(40, 10, 8, 13));
+    g.FillRectangle(&leftGrad, 0, 0, 760, VIEW_H);
+    LinearGradientBrush botGrad(Point(0, VIEW_H - 180), Point(0, VIEW_H), Color(0, 8, 7, 11), Color(210, 8, 7, 11));
+    g.FillRectangle(&botGrad, 0, VIEW_H - 180, VIEW_W, 180);
+    LinearGradientBrush topGrad(Point(0, 0), Point(0, 90), Color(120, 8, 7, 11), Color(0, 8, 7, 11));
+    g.FillRectangle(&topGrad, 0, 0, VIEW_W, 90);
 
-    // 하단 은은한 비네트
-    LinearGradientBrush bGrad(Point(0, VIEW_H - 180), Point(0, VIEW_H), Color(0, 10, 9, 14), Color(200, 10, 9, 14));
-    g.FillRectangle(&bGrad, 0, VIEW_H - 180, VIEW_W, 180);
-
-    // 우측 루시엔 전신
+    // 루시엔 뒤 따뜻한 램프 글로우 + 자연스러운 원본 방향(찻잔이 안쪽을 향함)
     Image* lucien = g_game.getCharacterImage(CHAR_LUCIEN, EXPR_SMUG);
     if (lucien) {
         int ch = 640;
         int cw = (int)(ch * ((float)lucien->GetWidth() / (float)lucien->GetHeight()));
-        drawSprite(g, lucien, VIEW_W - cw - 70, VIEW_H - ch + 28, cw, ch, true, false);
+        int lx = VIEW_W - cw - 62;
+        int ly = VIEW_H - ch + 28;
+        drawRadialGlow(g, lx + cw / 2, ly + 220, 280, 290, Color(78, 255, 198, 118));
+        drawSpriteFocused(g, lucien, lx, ly, cw, ch, false, 1.0f);
     }
 
-    // 타이틀 로고
-    Gdiplus::Font fEyebrow(L"Georgia", 13, FontStyleBold, UnitPixel);
-    Gdiplus::Font fTitleEn(L"Georgia", 48, FontStyleBold, UnitPixel);
-    Gdiplus::Font fTitleKr(L"맑은 고딕", 26, FontStyleBold, UnitPixel);
+    // 타이틀 로고 락업
+    Gdiplus::Font fEyebrow(L"Georgia", 12, FontStyleBold, UnitPixel);
+    Gdiplus::Font fTitleEn(L"Georgia", 50, FontStyleBold, UnitPixel);
+    Gdiplus::Font fTitleKr(L"바탕", 28, FontStyleBold, UnitPixel);
     Gdiplus::Font fEp(L"맑은 고딕", 14, FontStyleBold, UnitPixel);
     Gdiplus::Font fBtn(L"맑은 고딕", 15, FontStyleBold, UnitPixel);
+    Gdiplus::Font fKey(L"Georgia", 12, FontStyleBold, UnitPixel);
     Gdiplus::Font fCopy(L"Georgia", 11, FontStyleRegular, UnitPixel);
 
-    SolidBrush gold(Color(255, 240, 210, 115));
-    SolidBrush mutedGold(Color(220, 200, 170, 90));
-    SolidBrush ivory(Color(255, 245, 240, 228));
-    SolidBrush shadow(Color(190, 0, 0, 0));
+    drawTextPt(g, L"VICTORIAN  DETECTIVE  MYSTERY", fEyebrow, 88, 112, Color(230, 212, 178, 102));
 
-    g.DrawString(L"VICTORIAN MYSTERY ADVENTURE", -1, &fEyebrow, PointF(84, 116), &mutedGold);
-    g.DrawString(L"ARMCHAIR DETECTIVE", -1, &fTitleEn, PointF(86, 144), &shadow);
-    g.DrawString(L"ARMCHAIR DETECTIVE", -1, &fTitleEn, PointF(84, 142), &gold);
-    g.DrawString(L"안락의자 탐정 루시엔", -1, &fTitleKr, PointF(88, 206), &ivory);
+    // 영문 타이틀 그림자 + 그라데이션 금박
+    drawTextPt(g, L"ARMCHAIR DETECTIVE", fTitleEn, 90, 144, Color(210, 0, 0, 0));
+    {
+        LinearGradientBrush goldBrush(Point(88, 140), Point(88, 196), Color(255, 252, 228, 152), Color(255, 192, 146, 62));
+        g.DrawString(L"ARMCHAIR DETECTIVE", -1, &fTitleEn, PointF(88, 141), &goldBrush);
+    }
 
-    // 구분선
-    Pen divPen(Color(190, 212, 175, 65), 1.4f);
-    g.DrawLine(&divPen, 86, 256, 480, 256);
-    g.DrawString(L"제1화  ·  서비톤 백작 저택 밀실 살인사건", -1, &fEp, PointF(86, 270), &mutedGold);
+    // 한글 타이틀
+    drawTextPt(g, L"안락의자 탐정 루시엔", fTitleKr, 90, 208, Theme::Parchment());
 
-    // 버튼 4개
+    drawOrnamentalRule(g, 88, 496, 258, Color(165, 206, 170, 82), Theme::BrassLight());
+
+    // 에피소드 배지
+    fillRoundRect(g, 88, 274, 344, 32, 6, Color(180, 28, 20, 24));
+    drawRoundRectBorder(g, 88, 274, 344, 32, 6, Color(130, 206, 170, 82), 1.0f);
+    drawTextCentered(g, L"제1화  ·  서비톤 백작 저택 밀실 살인사건", fEp, RectF(88, 274, 344, 32), Color(240, 232, 204, 134));
+
+    // 메뉴 버튼 4개 (좌측 액센트 바 + 우측 단축키)
     bool hasSave = g_game.hasAnySave();
     const wchar_t* labels[4] = {
         L"처음부터 시작",
-        hasSave ? L"이어하기 (불러오기)" : L"이어하기 (저장 기록 없음)",
+        hasSave ? L"이어하기 (불러오기)" : L"이어하기 (기록 없음)",
         L"수사 수첩 보기",
         L"게임 종료"
     };
+    const wchar_t* keys[4] = { L"1", L"2", L"3", L"4" };
+
     for (int i = 0; i < 4; ++i) {
-        UiRect r = { 86, 354 + i * 62, 330, 48 };
         bool hov = (g_hoverId == 200 + i);
         bool dim = (i == 1 && !hasSave);
-        Color nBg = (i == 0) ? Color(235, 58, 42, 24) : Color(210, 24, 22, 30);
-        Color hBg = (i == 0) ? Color(245, 92, 66, 34) : Color(235, 48, 40, 56);
-        Color bdr = (i == 0) ? Color(240, 230, 192, 85) : (dim ? Color(90, 120, 110, 100) : Color(150, 185, 155, 75));
-        Color txt = dim ? Color(145, 175, 168, 158) : (i == 0 ? Color(255, 255, 244, 210) : Color(240, 235, 226, 210));
-        drawPillButton(g, r, labels[i], hov && !dim, nBg, hBg, bdr, txt, fBtn);
+        int nudge = (hov && !dim) ? 5 : 0;
+        UiRect r = { 88 + nudge, 354 + i * 62, 344, 48 };
+        bool primary = (i == 0);
+
+        Color topC = primary ? (hov ? Color(248, 120, 86, 40) : Color(235, 82, 56, 28))
+                             : (hov && !dim ? Color(238, 52, 42, 54) : Color(200, 22, 18, 26));
+        Color botC = primary ? (hov ? Color(248, 76, 50, 24) : Color(235, 50, 34, 18))
+                             : (hov && !dim ? Color(238, 34, 28, 38) : Color(200, 14, 12, 18));
+        Color bdr = dim ? Color(70, 108, 100, 96) : (primary || hov ? Color(240, 234, 196, 108) : Color(125, 178, 148, 78));
+
+        fillRoundRectGrad(g, r.x, r.y, r.w, r.h, 7, topC, botC);
+        drawRoundRectBorder(g, r.x, r.y, r.w, r.h, 7, bdr, (hov && !dim) ? 1.4f : 1.0f);
+
+        // 좌측 액센트 바
+        int barH = (hov && !dim) ? (r.h - 14) : 18;
+        int barY = r.y + (r.h - barH) / 2;
+        Color barC = dim ? Color(70, 120, 110, 100) : (i == 3 ? Color(220, 198, 92, 98) : Theme::BrassLight());
+        fillRoundRect(g, r.x + 12, barY, 3, barH, 2, barC);
+
+        Color txtC = dim ? Color(135, 156, 148, 140) : (primary ? Color(255, 255, 246, 220) : Theme::Parchment());
+        drawTextLeft(g, labels[i], fBtn, RectF((REAL)(r.x + 28), (REAL)r.y, (REAL)(r.w - 72), (REAL)r.h), txtC);
+        drawTextCentered(g, keys[i], fKey, RectF((REAL)(r.x + r.w - 40), (REAL)r.y, 28, (REAL)r.h), dim ? Color(90, 130, 122, 116) : Color(175, 208, 178, 116));
     }
 
-    { SolidBrush _sb(Color(165, 175, 162, 145)); g.DrawString(L"2129 Lonidia · Lucien Detective Agency", -1, &fCopy, PointF(86, 664), &_sb); }
+    drawTextPt(g, L"2129 Lonidia  ·  Lucien Detective Agency", fCopy, 88, 668, Color(165, 178, 162, 140));
 }
 
 void renderTopHud(Graphics& g) {
-    // 상단 반투명 바
-    LinearGradientBrush topGrad(Point(0, 0), Point(0, 62), Color(205, 10, 10, 14), Color(0, 10, 10, 14));
-    g.FillRectangle(&topGrad, 0, 0, VIEW_W, 62);
+    // 얇고 세련된 상단 바 + 미세 브라스 헤어라인
+    LinearGradientBrush topGrad(Point(0, 0), Point(0, 52), Color(225, 12, 10, 15), Color(130, 12, 10, 15));
+    g.FillRectangle(&topGrad, 0, 0, VIEW_W, 50);
+    Pen hair(Color(70, 212, 176, 86), 1.0f);
+    g.DrawLine(&hair, 0, 50, VIEW_W, 50);
 
-    // 좌측 장소 배지
+    // 좌측 장소 배지 (작은 등불 도트)
     Gdiplus::Font fLoc(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
     std::wstring locText = g_game.getLocationDisplayName();
     RectF measured;
     g.MeasureString(locText.c_str(), -1, &fLoc, PointF(0, 0), &measured);
-    int pillW = (int)measured.Width + 32;
-    fillRoundRect(g, 24, 10, pillW, 34, 7, Color(205, 16, 15, 22));
-    drawRoundRectBorder(g, 24, 10, pillW, 34, 7, Color(165, 200, 165, 65), 1.0f);
-    StringFormat sfL;
-    sfL.SetAlignment(StringAlignmentCenter);
-    sfL.SetLineAlignment(StringAlignmentCenter);
-    { SolidBrush _sb(Color(255, 242, 216, 130)); g.DrawString(locText.c_str(), -1, &fLoc, RectF(24, 10, (REAL)pillW, 34), &sfL, &_sb); }
+    int pillW = (int)measured.Width + 46;
+    fillRoundRect(g, 22, 9, pillW, 32, 6, Color(200, 22, 18, 26));
+    drawRoundRectBorder(g, 22, 9, pillW, 32, 6, Color(130, 204, 168, 76), 1.0f);
+    SolidBrush dot(Theme::Amber());
+    g.FillEllipse(&dot, 34, 21, 8, 8);
+    drawTextLeft(g, locText, fLoc, RectF(48, 9, (REAL)(pillW - 30), 32), Theme::BrassLight());
 
-    // 탐정 파트 단서 진행도
-    if (g_game.isDetectivePart()) {
+    // 탐정 파트 단서 6-pip 트래커
+    if (g_game.isEffectiveDetectivePart()) {
         int collected = g_game.countCollectedClues();
-        std::wstring prog = L"단서 " + std::to_wstring(collected) + L"/6";
-        int px = 24 + pillW + 10;
-        int pw = 88;
-        fillRoundRect(g, px, 10, pw, 34, 7, Color(195, 18, 24, 22));
-        drawRoundRectBorder(g, px, 10, pw, 34, 7, Color(145, 92, 178, 130), 1.0f);
-        { SolidBrush _sb(Color(255, 158, 228, 182)); g.DrawString(prog.c_str(), -1, &fLoc, RectF((REAL)px, 10, (REAL)pw, 34), &sfL, &_sb); }
+        int px = 22 + pillW + 10;
+        int pw = 148;
+        fillRoundRect(g, px, 9, pw, 32, 6, Color(190, 18, 22, 22));
+        drawRoundRectBorder(g, px, 9, pw, 32, 6, Color(115, 92, 186, 134), 1.0f);
+        Gdiplus::Font fSm(L"맑은 고딕", 12, FontStyleBold, UnitPixel);
+        drawTextPt(g, L"단서", fSm, (REAL)(px + 12), 16.0f, Color(235, 162, 226, 184));
+        for (int i = 0; i < 6; ++i) {
+            SolidBrush pb(i < collected ? Theme::Emerald() : Color(80, 120, 136, 126));
+            g.FillEllipse(&pb, px + 46 + i * 11, 21, 7, 7);
+        }
+        drawTextPt(g, std::to_wstring(collected) + L"/6", fSm, (REAL)(px + 116), 16.0f, Color(235, 192, 234, 208));
     }
 
-    // 우측 퀵 버튼
+    // 우측 통합 툴바
     TopHudButtons b = getTopHudButtons();
-    Gdiplus::Font fBtn(L"맑은 고딕", 12, FontStyleBold, UnitPixel);
-    Color nBg(195, 18, 17, 24);
-    Color hBg(235, 52, 42, 34);
-    Color bdr(140, 185, 155, 75);
-    Color txt(240, 238, 228, 208);
+    fillRoundRect(g, b.bar.x, b.bar.y, b.bar.w, b.bar.h, 7, Color(195, 20, 17, 25));
+    drawRoundRectBorder(g, b.bar.x, b.bar.y, b.bar.w, b.bar.h, 7, Color(105, 198, 162, 78), 1.0f);
+
+    auto drawGhost = [&](const UiRect& r, const wchar_t* label, bool hov, bool highlight, bool mutedAlert) {
+        if (hov) {
+            fillRoundRect(g, r.x, r.y, r.w, r.h, 5, Color(220, 68, 52, 34));
+        } else if (highlight) {
+            fillRoundRect(g, r.x, r.y, r.w, r.h, 5, Color(145, 58, 42, 24));
+        }
+        Color tc = mutedAlert ? Color(240, 232, 138, 142) : (hov ? Color(255, 255, 246, 224) : (highlight ? Theme::BrassLight() : Color(230, 226, 216, 200)));
+        Gdiplus::Font fBtn(L"맑은 고딕", 12, FontStyleBold, UnitPixel);
+        drawTextCentered(g, label, fBtn, RectF((REAL)r.x, (REAL)r.y, (REAL)r.w, (REAL)r.h), tc);
+    };
 
     if (g_game.isDetectivePart()) {
-        drawPillButton(g, b.move, L"저택 이동 (M)", g_hoverId == 100, Color(205, 42, 30, 22), Color(240, 74, 52, 34), Color(190, 212, 175, 65), Color(255, 245, 224, 155), fBtn);
+        drawGhost(b.move, L"저택 이동 M", g_hoverId == 100, true, false);
+        Pen sep(Color(55, 200, 170, 90), 1.0f);
+        g.DrawLine(&sep, b.move.x + b.move.w + 1, b.bar.y + 8, b.move.x + b.move.w + 1, b.bar.y + b.bar.h - 8);
     }
-    drawPillButton(g, b.backlog, L"기록 (L)", g_hoverId == 101, nBg, hBg, bdr, txt, fBtn);
-    drawPillButton(g, b.record,  L"수사 수첩 (C)", g_hoverId == 102, nBg, hBg, bdr, txt, fBtn);
-    drawPillButton(g, b.save,    L"저장/로드 (S)", g_hoverId == 103, nBg, hBg, bdr, txt, fBtn);
-    drawPillButton(g, b.mute,    g_audio.muted ? L"음향 OFF" : L"음향 ON", g_hoverId == 104,
-        g_audio.muted ? Color(195, 44, 22, 24) : nBg, hBg, bdr,
-        g_audio.muted ? Color(240, 230, 145, 145) : txt, fBtn);
+    drawGhost(b.backlog, L"기록 L", g_hoverId == 101, false, false);
+    drawGhost(b.record,  L"수첩 C", g_hoverId == 102, false, false);
+    drawGhost(b.save,    L"저장 S", g_hoverId == 103, false, false);
+    drawGhost(b.mute,    g_audio.muted ? L"음향 OFF" : L"음향 ON", g_hoverId == 104, false, g_audio.muted);
+}
+
+static std::wstring stripDuplicateSpeakerPrefix(const std::wstring& speaker, const std::wstring& text) {
+    if (speaker.empty()) return text;
+    std::wstring p1 = speaker + L" : ";
+    if (text.rfind(p1, 0) == 0) return text.substr(p1.length());
+    std::wstring p2 = speaker + L": ";
+    if (text.rfind(p2, 0) == 0) return text.substr(p2.length());
+    std::wstring p3 = speaker + L" :";
+    if (text.rfind(p3, 0) == 0) return text.substr(p3.length());
+    return text;
 }
 
 void renderDialogueBox(Graphics& g, int boxX, int boxY, int boxW, int boxH, bool showFooterHint) {
-    drawDialoguePanel(g, boxX, boxY, boxW, boxH);
+    drawVictorianSurface(g, boxX, boxY, boxW, boxH, 10, Color(238, 24, 19, 27), Color(246, 12, 10, 15), true);
 
     bool isNarration = (g_game.currentSpeaker.empty() || g_game.currentSpeaker == L"나레이션");
     std::wstring displayText;
@@ -1580,56 +1769,55 @@ void renderDialogueBox(Graphics& g, int boxX, int boxY, int boxW, int boxH, bool
         displayText = g_game.displayedDialogueText;
         typing = g_game.isTyping;
     }
+    displayText = stripDuplicateSpeakerPrefix(g_game.currentSpeaker, displayText);
 
-    // 화자 이름표 (나레이션일 때는 생략하여 자연스럽게 표시)
+    // 화자 명패 (바탕 세리프 + 캐릭터 액센트 바)
     if (!isNarration) {
-        Gdiplus::Font fSpeaker(L"맑은 고딕", 15, FontStyleBold, UnitPixel);
+        Gdiplus::Font fSpeaker(L"바탕", 16, FontStyleBold, UnitPixel);
         RectF sm;
         g.MeasureString(g_game.currentSpeaker.c_str(), -1, &fSpeaker, PointF(0, 0), &sm);
-        int tagW = (int)sm.Width + 36;
-        if (tagW < 110) tagW = 110;
-        int tagX = boxX + 24;
-        int tagY = boxY - 20;
-        int tagH = 34;
+        int tagW = (int)sm.Width + 46;
+        if (tagW < 118) tagW = 118;
+        int tagX = boxX + 26;
+        int tagY = boxY - 22;
+        int tagH = 36;
 
         Color accent = getSpeakerAccent(g_game.currentSpeaker);
-        fillRoundRect(g, tagX, tagY, tagW, tagH, 7, Color(248, 22, 20, 28));
-        drawRoundRectBorder(g, tagX, tagY, tagW, tagH, 7, accent, 1.8f);
-
-        // 좌측 작은 액센트 바
-        fillRoundRect(g, tagX + 8, tagY + 8, 4, tagH - 16, 2, accent);
-
-        StringFormat sf;
-        sf.SetAlignment(StringAlignmentCenter);
-        sf.SetLineAlignment(StringAlignmentCenter);
-        { SolidBrush _sb(Color(255, 250, 244, 232)); g.DrawString(g_game.currentSpeaker.c_str(), -1, &fSpeaker, RectF((REAL)(tagX + 6), (REAL)tagY, (REAL)(tagW - 6), (REAL)tagH), &sf, &_sb); }
+        fillRoundRect(g, tagX + 2, tagY + 4, tagW, tagH, 7, Color(120, 0, 0, 0));
+        fillRoundRectGrad(g, tagX, tagY, tagW, tagH, 7, Color(252, 34, 26, 36), Color(252, 18, 14, 20));
+        drawRoundRectBorder(g, tagX, tagY, tagW, tagH, 7, accent, 1.6f);
+        fillRoundRect(g, tagX + 9, tagY + 8, 4, tagH - 16, 2, accent);
+        drawTextCentered(g, g_game.currentSpeaker, fSpeaker, RectF((REAL)(tagX + 8), (REAL)tagY, (REAL)(tagW - 8), (REAL)tagH), Theme::Parchment());
     }
 
-    // 본문 텍스트 (드롭 섀도우 포함)
-    int textTop = isNarration ? (boxY + 24) : (boxY + 28);
-    int textH = boxH - 52;
-    Gdiplus::Font fBody(L"맑은 고딕", 19, isNarration ? FontStyleItalic : FontStyleRegular, UnitPixel);
-    RectF rShadow((REAL)(boxX + 31), (REAL)(textTop + 1), (REAL)(boxW - 60), (REAL)textH);
-    RectF rText((REAL)(boxX + 30), (REAL)textTop, (REAL)(boxW - 60), (REAL)textH);
+    int textTop = isNarration ? (boxY + 26) : (boxY + 30);
+    int textH = boxH - 54;
+    Gdiplus::Font fBody(L"맑은 고딕", 20, isNarration ? FontStyleItalic : FontStyleRegular, UnitPixel);
+    RectF rShadow((REAL)(boxX + 35), (REAL)(textTop + 1), (REAL)(boxW - 70), (REAL)textH);
+    RectF rText((REAL)(boxX + 34), (REAL)textTop, (REAL)(boxW - 70), (REAL)textH);
 
     StringFormat sfBody;
     sfBody.SetLineAlignment(StringAlignmentNear);
     sfBody.SetTrimming(StringTrimmingWord);
 
-    Color textClr = isNarration ? Color(242, 228, 220, 204) : Color(255, 248, 244, 235);
-    { SolidBrush _sb(Color(150, 0, 0, 0)); g.DrawString(displayText.c_str(), -1, &fBody, rShadow, &sfBody, &_sb); }
-    { SolidBrush _sb(textClr); g.DrawString(displayText.c_str(), -1, &fBody, rText, &sfBody, &_sb); }
+    {
+        SolidBrush sb(Color(155, 0, 0, 0));
+        g.DrawString(displayText.c_str(), -1, &fBody, rShadow, &sfBody, &sb);
+    }
+    {
+        Color tc = isNarration ? Color(242, 224, 212, 192) : Theme::Parchment();
+        SolidBrush tb(tc);
+        g.DrawString(displayText.c_str(), -1, &fBody, rText, &sfBody, &tb);
+    }
 
-    // 다음 대사 인디케이터
     if (showFooterHint && !typing) {
         Gdiplus::Font fHint(L"맑은 고딕", 11, FontStyleRegular, UnitPixel);
-        { SolidBrush _sb(Color(180, 210, 192, 145)); g.DrawString(L"Space / 클릭", -1, &fHint, PointF((REAL)(boxX + boxW - 118), (REAL)(boxY + boxH - 28)), &_sb); }
-
+        drawTextPt(g, L"Space / 클릭", fHint, (REAL)(boxX + boxW - 118), (REAL)(boxY + boxH - 27), Color(165, 206, 186, 136));
         float bob = sinf((float)g_game.animTick * 0.14f) * 3.0f;
         int ax = boxX + boxW - 32;
-        int ay = boxY + boxH - 24 + (int)bob;
+        int ay = boxY + boxH - 22 + (int)bob;
         Point pts[3] = { Point(ax - 7, ay - 3), Point(ax + 7, ay - 3), Point(ax, ay + 6) };
-        SolidBrush ab(Color(240, 240, 210, 110));
+        SolidBrush ab(Theme::BrassLight());
         g.FillPolygon(&ab, pts, 3);
     }
 }
@@ -1638,204 +1826,238 @@ void renderChoicePanel(Graphics& g) {
     auto choices = buildCurrentChoices();
     if (choices.empty()) return;
 
-    Gdiplus::Font fKey(L"Georgia", 13, FontStyleBold, UnitPixel);
-    Gdiplus::Font fLabel(L"맑은 고딕", 15, FontStyleBold, UnitPixel);
-    Gdiplus::Font fBadge(L"맑은 고딕", 11, FontStyleBold, UnitPixel);
-
-    StringFormat sfC;
-    sfC.SetAlignment(StringAlignmentCenter);
-    sfC.SetLineAlignment(StringAlignmentCenter);
-    StringFormat sfL;
-    sfL.SetAlignment(StringAlignmentNear);
-    sfL.SetLineAlignment(StringAlignmentCenter);
-
     int total = (int)choices.size();
+    UiRect first = getChoiceRect(0, total);
+    UiRect last = getChoiceRect(total - 1, total);
+    int panelX = first.x - 16;
+    int panelY = first.y - 46;
+    int panelW = first.w + 32;
+    int panelH = (last.y + last.h + 16) - panelY;
+
+    drawVictorianSurface(g, panelX, panelY, panelW, panelH, 11, Color(218, 22, 18, 26), Color(228, 12, 10, 16), false);
+
+    // 헤더
+    const wchar_t* headerTxt = L"루시엔에게 질문하기";
+    if (g_game.currentMode == MODE_SERVANTS_MENU) headerTxt = L"발레리아에게 질문하기";
+    else if (g_game.currentMode == MODE_STUDY_MENU) headerTxt = L"서재 현장 조사";
+
+    Gdiplus::Font fHdr(L"바탕", 15, FontStyleBold, UnitPixel);
+    drawTextCentered(g, headerTxt, fHdr, RectF((REAL)panelX, (REAL)(panelY + 6), (REAL)panelW, 30), Theme::BrassLight());
+    drawOrnamentalRule(g, panelX + 24, panelX + panelW - 24, panelY + 38, Color(90, 206, 170, 82), Theme::BrassMid());
+
+    Gdiplus::Font fKey(L"Georgia", 12, FontStyleBold, UnitPixel);
+    Gdiplus::Font fLabel(L"맑은 고딕", 14, FontStyleBold, UnitPixel);
+    Gdiplus::Font fBadge(L"맑은 고딕", 10, FontStyleBold, UnitPixel);
+    Gdiplus::Font fSub(L"맑은 고딕", 10, FontStyleRegular, UnitPixel);
+
     for (int i = 0; i < total; ++i) {
         const auto& c = choices[i];
         UiRect r = getChoiceRect(i, total);
         bool hov = (g_hoverId == 200 + i);
+        int nudge = (hov && !c.locked) ? 4 : 0;
 
-        Color bg = c.highlight ? Color(235, 62, 42, 22) : (c.locked ? Color(185, 22, 20, 26) : Color(225, 20, 19, 27));
-        if (hov && !c.locked) bg = c.highlight ? Color(248, 96, 66, 32) : Color(240, 48, 40, 54);
-        Color bdr = c.highlight ? Color(245, 240, 200, 95) : (hov && !c.locked ? Color(255, 238, 206, 112) : (c.locked ? Color(90, 110, 102, 100) : Color(165, 195, 162, 70)));
+        if (c.isNav) {
+            Pen sep(Color(65, 206, 170, 82), 1.0f);
+            g.DrawLine(&sep, r.x + 8, r.y - 6, r.x + r.w - 8, r.y - 6);
+        }
 
-        fillRoundRect(g, r.x + 2, r.y + 3, r.w, r.h, 8, Color(95, 0, 0, 0));
-        fillRoundRect(g, r.x, r.y, r.w, r.h, 8, bg);
-        drawRoundRectBorder(g, r.x, r.y, r.w, r.h, 8, bdr, (hov || c.highlight) ? 1.6f : 1.0f);
+        Color topC = c.highlight ? (hov ? Color(248, 118, 84, 38) : Color(238, 82, 56, 26))
+                   : c.isNav     ? (hov ? Color(235, 58, 44, 32)  : Color(195, 34, 26, 24))
+                   : c.locked    ? Color(165, 20, 18, 24)
+                   : hov         ? Color(240, 56, 44, 52)
+                                 : Color(205, 28, 24, 33);
+        Color botC = c.highlight ? Color(238, 52, 34, 18) : (c.locked ? Color(165, 16, 14, 20) : Color(205, 18, 15, 22));
+        Color bdr  = c.highlight ? Theme::BrassLight() : (hov && !c.locked ? Color(245, 232, 198, 110) : (c.locked ? Color(70, 108, 102, 98) : Color(125, 182, 150, 74)));
+
+        fillRoundRectGrad(g, r.x + nudge, r.y, r.w, r.h, 7, topC, botC);
+        drawRoundRectBorder(g, r.x + nudge, r.y, r.w, r.h, 7, bdr, (hov && !c.locked) || c.highlight ? 1.4f : 1.0f);
 
         // 키 배지
-        fillRoundRect(g, r.x + 10, r.y + 9, 32, r.h - 18, 5, c.locked ? Color(140, 40, 36, 44) : Color(200, 48, 38, 26));
-        drawRoundRectBorder(g, r.x + 10, r.y + 9, 32, r.h - 18, 5, c.locked ? Color(90, 110, 105, 100) : Color(180, 212, 175, 65), 1.0f);
-        { SolidBrush _sb(c.locked ? Color(145, 165, 158, 150) : Color(255, 245, 218, 128)); g.DrawString(c.key.c_str(), -1, &fKey, RectF((REAL)(r.x + 10), (REAL)(r.y + 9), 32, (REAL)(r.h - 18)), &sfC, &_sb); }
+        fillRoundRect(g, r.x + nudge + 10, r.y + 9, 28, r.h - 18, 5, c.locked ? Color(120, 36, 32, 40) : Color(200, 54, 40, 26));
+        drawRoundRectBorder(g, r.x + nudge + 10, r.y + 9, 28, r.h - 18, 5, c.locked ? Color(70, 105, 100, 96) : Color(165, 212, 175, 76), 1.0f);
+        drawTextCentered(g, c.key, fKey, RectF((REAL)(r.x + nudge + 10), (REAL)(r.y + 9), 28, (REAL)(r.h - 18)),
+            c.locked ? Color(130, 155, 148, 140) : Theme::BrassLight());
 
-        // 질문 텍스트
-        Color txt = c.locked ? Color(165, 165, 158, 150) : (hov ? Color(255, 255, 252, 240) : Color(245, 240, 232, 218));
-        { SolidBrush _sb(txt); g.DrawString(c.label.c_str(), -1, &fLabel, RectF((REAL)(r.x + 54), (REAL)r.y, (REAL)(r.w - 130), (REAL)r.h), &sfL, &_sb); }
+        // 라벨 + 잠금 안내
+        Color txtC = c.locked ? Color(155, 162, 154, 148) : (c.done ? Color(210, 206, 198, 186) : (hov ? Color(255, 255, 250, 238) : Theme::Parchment()));
+        if (!c.hint.empty()) {
+            drawTextLeft(g, c.label, fLabel, RectF((REAL)(r.x + nudge + 48), (REAL)(r.y + 3), (REAL)(r.w - 130), 22), txtC);
+            drawTextPt(g, c.hint, fSub, (REAL)(r.x + nudge + 49), (REAL)(r.y + 24), Color(175, 196, 172, 128));
+        } else {
+            drawTextLeft(g, c.label, fLabel, RectF((REAL)(r.x + nudge + 48), (REAL)r.y, (REAL)(r.w - 130), (REAL)r.h), txtC);
+        }
 
-        // 우측 상태 배지
         if (!c.badge.empty()) {
-            int bw = 54, bh = 22;
-            int bx = r.x + r.w - bw - 12;
+            int bw = 58, bh = 22;
+            int bx = r.x + nudge + r.w - bw - 12;
             int by = r.y + (r.h - bh) / 2;
-            fillRoundRect(g, bx, by, bw, bh, 5, Color(160, 16, 15, 20));
+            fillRoundRect(g, bx, by, bw, bh, 5, Color(165, 14, 13, 18));
             drawRoundRectBorder(g, bx, by, bw, bh, 5, c.badgeColor, 1.0f);
-            { SolidBrush _sb(c.badgeColor); g.DrawString(c.badge.c_str(), -1, &fBadge, RectF((REAL)bx, (REAL)by, (REAL)bw, (REAL)bh), &sfC, &_sb); }
+            drawTextCentered(g, c.badge, fBadge, RectF((REAL)bx, (REAL)by, (REAL)bw, (REAL)bh), c.badgeColor);
         }
     }
 }
 
 void renderDeductionUi(Graphics& g) {
-    // 상단 스텝 진행 바
-    int stripW = 680, stripH = 38;
-    int stripX = (VIEW_W - stripW) / 2;
-    int stripY = 62;
-    fillRoundRect(g, stripX, stripY, stripW, stripH, 8, Color(215, 16, 15, 22));
-    drawRoundRectBorder(g, stripX, stripY, stripW, stripH, 8, Color(170, 200, 165, 65), 1.0f);
+    // 1. 풀와이드 3단계 사건 보드 스테퍼 (y=58, h=42)
+    int sx = 44, sy = 58, sw = VIEW_W - 88, sh = 42;
+    fillRoundRectGrad(g, sx, sy, sw, sh, 8, Color(230, 24, 19, 28), Color(236, 14, 12, 18));
+    drawRoundRectBorder(g, sx, sy, sw, sh, 8, Color(155, 204, 168, 78), 1.1f);
 
-    const wchar_t* stepNames[3] = { L"① 범행 현장의 모습", L"② 빅토리아의 서재 방문", L"③ 도난당한 손도끼" };
-    Gdiplus::Font fStep(L"맑은 고딕", 12, FontStyleBold, UnitPixel);
-    StringFormat sfC;
-    sfC.SetAlignment(StringAlignmentCenter);
-    sfC.SetLineAlignment(StringAlignmentCenter);
+    const wchar_t* stepNames[3] = { L"범행 현장의 모습", L"빅토리아의 서재 방문", L"도난당한 손도끼" };
+    Gdiplus::Font fNum(L"Georgia", 12, FontStyleBold, UnitPixel);
+    Gdiplus::Font fStep(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
+    Gdiplus::Font fEng(L"맑은 고딕", 11, FontStyleBold, UnitPixel);
 
-    for (int i = 0; i < 3; ++i) {
-        int sw = 166;
-        int sx = stripX + 12 + i * (sw + 6);
-        bool done = g_game.deductionCleared[i];
-        bool cur = (g_game.deductionStep == i);
-        Color sc = done ? Color(255, 108, 212, 152) : (cur ? Color(255, 245, 215, 110) : Color(155, 165, 158, 148));
-        if (cur) fillRoundRect(g, sx, stripY + 5, sw, stripH - 10, 5, Color(175, 58, 42, 24));
-        { SolidBrush _sb(sc); g.DrawString(stepNames[i], -1, &fStep, RectF((REAL)sx, (REAL)stripY, (REAL)sw, (REAL)stripH), &sfC, &_sb); }
+    int nodeX[3] = { sx + 26, sx + 340, sx + 668 };
+    int lineEnd[2] = { nodeX[0] + 158, nodeX[1] + 188 };
+    for (int i = 0; i < 2; ++i) {
+        Pen conn(g_game.deductionCleared[i] ? Theme::Emerald() : Color(95, 160, 140, 96), 2.0f);
+        g.DrawLine(&conn, lineEnd[i], sy + sh / 2, nodeX[i + 1] - 12, sy + sh / 2);
     }
 
-    // 엔진 상태 배지
+    for (int i = 0; i < 3; ++i) {
+        bool done = g_game.deductionCleared[i];
+        bool cur = (g_game.deductionStep == i);
+        Color dotBg = done ? Color(240, 48, 126, 84) : (cur ? Color(245, 108, 76, 32) : Color(190, 38, 34, 44));
+        Color dotBdr = done ? Theme::Emerald() : (cur ? Theme::BrassLight() : Color(120, 130, 122, 114));
+        Color txtC = done ? Theme::Emerald() : (cur ? Theme::BrassLight() : Theme::Muted());
+
+        SolidBrush db(dotBg);
+        Pen dp(dotBdr, 1.5f);
+        g.FillEllipse(&db, nodeX[i], sy + 9, 24, 24);
+        g.DrawEllipse(&dp, nodeX[i], sy + 9, 24, 24);
+        drawTextCentered(g, done ? L"✓" : std::to_wstring(i + 1), fNum, RectF((REAL)nodeX[i], (REAL)(sy + 9), 24, 24), txtC);
+        drawTextLeft(g, stepNames[i], fStep, RectF((REAL)(nodeX[i] + 32), (REAL)sy, 175, (REAL)sh), txtC);
+    }
+
+    // 엔진 상태 배지 (우측 정렬)
     bool aiOn = isOllamaAvailable();
-    std::wstring engLabel = aiOn ? L"Ollama AI" : L"내장 논리 엔진";
-    Color engClr = aiOn ? Color(255, 118, 220, 168) : Color(255, 215, 185, 115);
-    int ex = stripX + stripW - 142;
-    fillRoundRect(g, ex, stripY + 6, 130, stripH - 12, 5, Color(185, 22, 26, 26));
-    drawRoundRectBorder(g, ex, stripY + 6, 130, stripH - 12, 5, engClr, 1.0f);
-    Gdiplus::Font fEng(L"맑은 고딕", 11, FontStyleBold, UnitPixel);
-    { SolidBrush _sb(engClr); g.DrawString(engLabel.c_str(), -1, &fEng, RectF((REAL)ex, (REAL)stripY, 130, (REAL)stripH), &sfC, &_sb); }
+    std::wstring engLabel = aiOn ? L"Ollama AI 연결됨" : L"내장 논리 엔진";
+    Color engClr = aiOn ? Theme::Emerald() : Theme::Amber();
+    int ex = sx + sw - 156;
+    fillRoundRect(g, ex, sy + 8, 142, 26, 5, Color(195, 18, 22, 24));
+    drawRoundRectBorder(g, ex, sy + 8, 142, 26, 5, engClr, 1.0f);
+    SolidBrush ed(engClr);
+    g.FillEllipse(&ed, ex + 10, sy + 17, 7, 7);
+    drawTextLeft(g, engLabel, fEng, RectF((REAL)(ex + 22), (REAL)(sy + 8), 114, 26), engClr);
 
-    // 대화창 (루시엔 질문 / 피드백)
-    renderDialogueBox(g, 44, 434, VIEW_W - 88, 166, false);
+    // 2. 대화창
+    renderDialogueBox(g, 44, 424, VIEW_W - 88, 166, false);
 
-    // 하단 추리 입력 바
-    int barX = 44, barY = 612, barW = VIEW_W - 88, barH = 82;
-    fillRoundRect(g, barX, barY, barW, barH, 9, Color(236, 14, 14, 20));
-    drawRoundRectBorder(g, barX, barY, barW, barH, 9, Color(200, 200, 165, 65), 1.4f);
+    // 3. 하단 추리 입력 콘솔
+    int bx = 44, by = 602, bw = VIEW_W - 88, bh = 94;
+    drawVictorianSurface(g, bx, by, bw, bh, 9, Color(242, 22, 18, 26), Color(248, 12, 10, 16), false);
 
     if (g_game.isDeductionEvaluating) {
-        int dots = (g_game.deductionThinkTick / 18) % 4;
+        int dots = (g_game.deductionThinkTick / 16) % 4;
         std::wstring msg = L"루시엔이 추리를 검토하고 있습니다" + std::wstring(dots, L'.');
         Gdiplus::Font fEval(L"맑은 고딕", 16, FontStyleBold, UnitPixel);
-        { SolidBrush _sb(Color(255, 245, 215, 110)); g.DrawString(msg.c_str(), -1, &fEval, RectF((REAL)barX, (REAL)barY, (REAL)barW, (REAL)barH), &sfC, &_sb); }
+        drawTextCentered(g, msg, fEval, RectF((REAL)bx, (REAL)(by + 12), (REAL)bw, 44), Theme::BrassLight());
+
+        // 부드러운 움직이는 프로그레스 바
+        int pBarX = bx + 280, pBarY = by + 64, pBarW = bw - 560, pBarH = 5;
+        fillRoundRect(g, pBarX, pBarY, pBarW, pBarH, 3, Color(120, 60, 50, 44));
+        int segW = 140;
+        float t = (float)(g_game.deductionThinkTick % 90) / 90.0f;
+        int segX = pBarX + (int)((pBarW - segW) * (0.5f - 0.5f * cosf(t * 6.28318f)));
+        fillRoundRect(g, segX, pBarY, segW, pBarH, 3, Theme::BrassLight());
     } else {
-        // 입력창 배경 프레임 (Win32 Edit가 놓이는 위치: x=62, y=634, w=826, h=38)
         Gdiplus::Font fLbl(L"맑은 고딕", 11, FontStyleBold, UnitPixel);
-        { SolidBrush _sb(Color(200, 212, 185, 115)); g.DrawString(L"추리 가설 입력 (Enter로 제출)", -1, &fLbl, PointF((REAL)(barX + 18), (REAL)(barY + 6)), &_sb); }
-        fillRoundRect(g, 58, 636, 836, 44, 6, Color(255, 22, 24, 34));
-        drawRoundRectBorder(g, 58, 636, 836, 44, 6, Color(195, 180, 152, 72), 1.2f);
+        drawTextPt(g, L"추리 가설 입력", fLbl, (REAL)(bx + 18), (REAL)(by + 10), Theme::BrassLight());
+        drawTextPt(g, L"단서 간의 모순이나 이유를 문장으로 작성 후 Enter로 제출하세요.", fLbl, (REAL)(bx + 108), (REAL)(by + 10), Theme::Muted());
+
+        // Edit 컨트롤을 감싸는 입력 필드 박스 (Edit: 66, 636, 816, 30)
+        fillRoundRect(g, 58, 632, 832, 46, 6, Color(255, 20, 22, 32));
+        drawRoundRectBorder(g, 58, 632, 832, 46, 6, Color(205, 198, 162, 78), 1.3f);
 
         Gdiplus::Font fBtn(L"맑은 고딕", 14, FontStyleBold, UnitPixel);
-        UiRect btnSubmit = { 908, 634, 148, 46 };
-        UiRect btnHint   = { 1064, 634, 82, 46 };
-        UiRect btnNote   = { 1154, 634, 64, 46 };
-        drawPillButton(g, btnSubmit, L"제출 (Enter)", g_hoverId == 200, Color(235, 58, 42, 24), Color(248, 92, 66, 34), Color(235, 230, 192, 85), Color(255, 255, 244, 210), fBtn);
-        drawPillButton(g, btnHint,   L"힌트", g_hoverId == 201, Color(220, 32, 28, 38), Color(240, 56, 48, 66), Color(165, 185, 155, 75), Color(240, 235, 225, 205), fBtn);
-        drawPillButton(g, btnNote,   L"수첩", g_hoverId == 202, Color(220, 26, 30, 38), Color(240, 48, 56, 68), Color(165, 155, 165, 185), Color(240, 220, 228, 242), fBtn);
+        drawButton(g, { 904, 632, 152, 46 }, L"추리 제출", g_hoverId == 200, true, false, fBtn);
+        drawButton(g, { 1064, 632, 82, 46 }, L"힌트", g_hoverId == 201, false, false, fBtn);
+        drawButton(g, { 1154, 632, 66, 46 }, L"수첩", g_hoverId == 202, false, false, fBtn);
     }
 }
 
 void renderSaveLoadModal(Graphics& g) {
-    SolidBrush dim(Color(200, 6, 5, 8));
+    SolidBrush dim(Color(198, 6, 5, 10));
     g.FillRectangle(&dim, 0, 0, VIEW_W, VIEW_H);
 
-    int mw = 920, mh = 560;
+    int mw = 920, mh = 564;
     int mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
-    drawModalPanel(g, mx, my, mw, mh);
+    drawVictorianSurface(g, mx, my, mw, mh, 12, Theme::PanelTop(), Theme::PanelBot(), true);
 
     Gdiplus::Font fTab(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
     bool isSave = g_game.isSaveModeInModal;
-    drawPillButton(g, { mx + 24, my + 20, 150, 36 }, L"저장하기", g_hoverId == 200,
-        isSave ? Color(240, 72, 46, 28) : Color(200, 28, 25, 34), Color(240, 96, 62, 36),
-        isSave ? Color(255, 240, 205, 100) : Color(120, 150, 130, 75), Color(255, 248, 238, 210), fTab);
-    drawPillButton(g, { mx + 184, my + 20, 150, 36 }, L"불러오기", g_hoverId == 201,
-        !isSave ? Color(240, 72, 46, 28) : Color(200, 28, 25, 34), Color(240, 96, 62, 36),
-        !isSave ? Color(255, 240, 205, 100) : Color(120, 150, 130, 75), Color(255, 248, 238, 210), fTab);
-    drawPillButton(g, { mx + 344, my + 20, 140, 36 }, L"타이틀 화면", g_hoverId == 202,
-        Color(200, 34, 26, 36), Color(235, 60, 42, 60), Color(130, 165, 140, 95), Color(240, 235, 226, 212), fTab);
-    drawPillButton(g, { mx + mw - 124, my + 20, 100, 36 }, L"닫기 (Esc)", g_hoverId == 203,
-        Color(210, 56, 26, 28), Color(240, 92, 38, 42), Color(175, 210, 105, 105), Color(255, 248, 232, 232), fTab);
+    drawButton(g, { mx + 26, my + 22, 146, 36 }, L"저장하기", g_hoverId == 200, isSave, false, fTab);
+    drawButton(g, { mx + 180, my + 22, 146, 36 }, L"불러오기", g_hoverId == 201, !isSave, false, fTab);
+    drawButton(g, { mx + 334, my + 22, 134, 36 }, L"타이틀 화면", g_hoverId == 202, false, false, fTab);
+    drawCloseButton(g, { mx + mw - 128, my + 22, 102, 36 }, g_hoverId == 203, fTab);
 
-    Gdiplus::Font fNum(L"Georgia", 15, FontStyleBold, UnitPixel);
-    Gdiplus::Font fLoc(L"맑은 고딕", 14, FontStyleBold, UnitPixel);
+    Pen sep(Color(75, 206, 170, 82), 1.0f);
+    g.DrawLine(&sep, mx + 26, my + 68, mx + mw - 26, my + 68);
+
+    Gdiplus::Font fNum(L"Georgia", 14, FontStyleBold, UnitPixel);
+    Gdiplus::Font fLoc(L"맑은 고딕", 15, FontStyleBold, UnitPixel);
     Gdiplus::Font fMeta(L"맑은 고딕", 12, FontStyleRegular, UnitPixel);
-    StringFormat sfC;
-    sfC.SetAlignment(StringAlignmentCenter);
-    sfC.SetLineAlignment(StringAlignmentCenter);
 
     for (int i = 0; i < 3; ++i) {
         const auto& s = g_game.saveSlots[i];
-        int sx = mx + 24, sy = my + 78 + i * 144, sw = mw - 48, sh = 128;
+        int sx = mx + 26, sy = my + 84 + i * 142, sw = mw - 52, sh = 126;
         bool hov = (g_hoverId == 210 + i);
         bool enabled = isSave || s.exists;
 
-        fillRoundRect(g, sx, sy, sw, sh, 9, hov && enabled ? Color(240, 42, 34, 38) : Color(220, 26, 22, 30));
-        drawRoundRectBorder(g, sx, sy, sw, sh, 9, s.exists ? Color(195, 200, 165, 65) : Color(100, 120, 110, 100), hov && enabled ? 1.5f : 1.0f);
+        fillRoundRectGrad(g, sx, sy, sw, sh, 9,
+            hov && enabled ? Color(240, 48, 38, 46) : Color(220, 28, 23, 32),
+            hov && enabled ? Color(240, 30, 24, 30) : Color(220, 18, 15, 22));
+        drawRoundRectBorder(g, sx, sy, sw, sh, 9,
+            s.exists ? (hov && enabled ? Theme::BrassLight() : Color(175, 198, 162, 74)) : Color(90, 118, 110, 104),
+            hov && enabled ? 1.5f : 1.0f);
 
-        fillRoundRect(g, sx + 16, sy + 18, 92, 30, 6, s.exists ? Color(220, 62, 40, 28) : Color(160, 38, 34, 42));
-        { SolidBrush _sb(Color(255, 242, 212, 120)); g.DrawString((L"SLOT " + std::to_wstring(i + 1)).c_str(), -1, &fNum, RectF((REAL)(sx + 16), (REAL)(sy + 18), 92, 30), &sfC, &_sb); }
+        fillRoundRect(g, sx + 18, sy + 18, 90, 28, 6, s.exists ? Color(225, 76, 52, 28) : Color(150, 38, 34, 42));
+        drawRoundRectBorder(g, sx + 18, sy + 18, 90, 28, 6, s.exists ? Theme::BrassMid() : Color(80, 110, 104, 98), 1.0f);
+        drawTextCentered(g, L"SLOT " + std::to_wstring(i + 1), fNum, RectF((REAL)(sx + 18), (REAL)(sy + 18), 90, 28), s.exists ? Theme::BrassLight() : Theme::Muted());
 
         if (s.exists) {
-            { SolidBrush _sb(Color(210, 195, 182, 162)); g.DrawString(s.timestamp.c_str(), -1, &fMeta, PointF((REAL)(sx + 122), (REAL)(sy + 24)), &_sb); }
-            { SolidBrush _sb(Color(255, 244, 216, 130)); g.DrawString(s.locationName.c_str(), -1, &fLoc, PointF((REAL)(sx + 18), (REAL)(sy + 58)), &_sb); }
+            drawTextPt(g, s.timestamp, fMeta, (REAL)(sx + 122), (REAL)(sy + 23), Theme::Sepia());
+            drawTextPt(g, s.locationName, fLoc, (REAL)(sx + 20), (REAL)(sy + 56), Theme::BrassLight());
             std::wstring prev = s.previewText;
             if (prev.size() > 54) prev = prev.substr(0, 51) + L"...";
-            { SolidBrush _sb(Color(225, 222, 214, 202)); g.DrawString(prev.c_str(), -1, &fMeta, PointF((REAL)(sx + 18), (REAL)(sy + 86)), &_sb); }
+            drawTextLeft(g, prev, fMeta, RectF((REAL)(sx + 20), (REAL)(sy + 86), (REAL)(sw - 200), 22), Color(230, 222, 214, 200));
         } else {
-            { SolidBrush _sb(Color(175, 155, 146, 138)); g.DrawString(L"비어 있는 슬롯", -1, &fLoc, PointF((REAL)(sx + 122), (REAL)(sy + 22)), &_sb); }
-            { SolidBrush _sb(Color(150, 145, 138, 130)); g.DrawString(L"현재 진행 상황을 이곳에 저장할 수 있습니다.", -1, &fMeta, PointF((REAL)(sx + 18), (REAL)(sy + 68)), &_sb); }
+            drawTextPt(g, L"비어 있는 슬롯", fLoc, (REAL)(sx + 122), (REAL)(sy + 21), Theme::Muted());
+            drawTextPt(g, L"현재 진행 상황을 이곳에 저장할 수 있습니다.", fMeta, (REAL)(sx + 20), (REAL)(sy + 68), Color(145, 150, 140, 132));
         }
 
-        UiRect act = { sx + sw - 156, sy + 42, 136, 44 };
-        drawPillButton(g, act, isSave ? L"저장" : L"불러오기", hov && enabled,
-            enabled ? (isSave ? Color(230, 62, 42, 24) : Color(230, 44, 52, 74)) : Color(150, 34, 30, 36),
-            isSave ? Color(245, 96, 66, 34) : Color(245, 64, 78, 112),
-            enabled ? Color(220, 225, 190, 90) : Color(80, 100, 95, 92),
-            enabled ? Color(255, 250, 242, 222) : Color(130, 140, 135, 130), fTab);
+        drawButton(g, { sx + sw - 154, sy + 41, 132, 44 }, isSave ? L"저장" : L"불러오기", hov && enabled, isSave && enabled, !enabled, fTab);
     }
 
     Gdiplus::Font fFoot(L"맑은 고딕", 12, FontStyleRegular, UnitPixel);
-    { SolidBrush _sb(Color(185, 195, 180, 155)); g.DrawString(L"숫자키 1~3으로 즉시 저장/불러오기 · Esc로 닫기", -1, &fFoot, RectF((REAL)mx, (REAL)(my + mh - 42), (REAL)mw, 30), &sfC, &_sb); }
+    drawTextCentered(g, L"숫자키 1~3으로 즉시 저장/불러오기  ·  Esc로 닫기", fFoot, RectF((REAL)mx, (REAL)(my + mh - 42), (REAL)mw, 28), Theme::Sepia());
 }
 
 void renderCourtRecordModal(Graphics& g) {
-    SolidBrush dim(Color(200, 6, 5, 8));
+    SolidBrush dim(Color(198, 6, 5, 10));
     g.FillRectangle(&dim, 0, 0, VIEW_W, VIEW_H);
 
-    int mw = 960, mh = 580;
+    int mw = 960, mh = 584;
     int mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
-    drawModalPanel(g, mx, my, mw, mh);
+    drawVictorianSurface(g, mx, my, mw, mh, 12, Theme::PanelTop(), Theme::PanelBot(), true);
 
     Gdiplus::Font fTab(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
     bool isProf = (g_game.currentRecordTab == TAB_PROFILES);
     std::wstring tProf = L"인물 (" + std::to_wstring(g_game.countUnlockedProfiles()) + L"/" + std::to_wstring((int)g_game.profiles.size()) + L")";
     std::wstring tEv   = L"단서·메모 (" + std::to_wstring(g_game.countUnlockedEvidences()) + L"/" + std::to_wstring((int)g_game.evidences.size()) + L")";
 
-    drawPillButton(g, { mx + 24, my + 20, 180, 36 }, tProf.c_str(), g_hoverId == 200,
-        isProf ? Color(240, 72, 46, 28) : Color(200, 28, 25, 34), Color(240, 96, 62, 36),
-        isProf ? Color(255, 240, 205, 100) : Color(120, 150, 130, 75), Color(255, 248, 238, 210), fTab);
-    drawPillButton(g, { mx + 214, my + 20, 190, 36 }, tEv.c_str(), g_hoverId == 201,
-        !isProf ? Color(240, 72, 46, 28) : Color(200, 28, 25, 34), Color(240, 96, 62, 36),
-        !isProf ? Color(255, 240, 205, 100) : Color(120, 150, 130, 75), Color(255, 248, 238, 210), fTab);
-    drawPillButton(g, { mx + mw - 124, my + 20, 100, 36 }, L"닫기 (Esc)", g_hoverId == 202,
-        Color(210, 56, 26, 28), Color(240, 92, 38, 42), Color(175, 210, 105, 105), Color(255, 248, 232, 232), fTab);
+    drawButton(g, { mx + 26, my + 22, 166, 36 }, tProf.c_str(), g_hoverId == 200, isProf, false, fTab);
+    drawButton(g, { mx + 200, my + 22, 186, 36 }, tEv.c_str(), g_hoverId == 201, !isProf, false, fTab);
+    drawCloseButton(g, { mx + mw - 128, my + 22, 102, 36 }, g_hoverId == 202, fTab);
 
-    int listX = mx + 24, listY = my + 74, listW = 390, listH = mh - 124;
-    fillRoundRect(g, listX, listY, listW, listH, 8, Color(220, 12, 11, 16));
-    drawRoundRectBorder(g, listX, listY, listW, listH, 8, Color(145, 175, 145, 65), 1.0f);
+    Pen sep(Color(75, 206, 170, 82), 1.0f);
+    g.DrawLine(&sep, mx + 26, my + 68, mx + mw - 26, my + 68);
+
+    int listX = mx + 26, listY = my + 82, listW = 388, listH = mh - 134;
+    fillRoundRect(g, listX, listY, listW, listH, 8, Color(205, 11, 10, 15));
+    drawRoundRectBorder(g, listX, listY, listW, listH, 8, Color(125, 182, 148, 72), 1.0f);
 
     int itemCount = isProf ? (int)g_game.profiles.size() : (int)g_game.evidences.size();
     int rowH = 48, visibleRows = (listH - 16) / rowH;
@@ -1854,34 +2076,36 @@ void renderCourtRecordModal(Graphics& g) {
         bool hov = (g_hoverId == 300 + v);
         bool unl = isProf ? g_game.profiles[idx].unlocked : g_game.evidences[idx].unlocked;
 
-        fillRoundRect(g, listX + 8, ry, listW - 24, rowH - 6, 6,
-            sel ? Color(235, 62, 42, 26) : (hov ? Color(210, 38, 32, 42) : (unl ? Color(180, 24, 22, 30) : Color(130, 16, 15, 20))));
+        fillRoundRectGrad(g, listX + 8, ry, listW - 24, rowH - 6, 6,
+            sel ? Color(240, 82, 56, 28) : (hov ? Color(215, 42, 34, 44) : (unl ? Color(180, 26, 22, 32) : Color(120, 18, 16, 22))),
+            sel ? Color(240, 52, 34, 18) : (unl ? Color(180, 18, 16, 24) : Color(120, 14, 12, 18)));
         drawRoundRectBorder(g, listX + 8, ry, listW - 24, rowH - 6, 6,
-            sel ? Color(245, 240, 205, 100) : (unl ? Color(110, 155, 130, 68) : Color(60, 80, 75, 75)), sel ? 1.4f : 1.0f);
+            sel ? Theme::BrassLight() : (unl ? Color(100, 162, 136, 72) : Color(55, 82, 76, 74)), sel ? 1.4f : 1.0f);
+
+        if (sel) fillRoundRect(g, listX + 12, ry + 8, 3, rowH - 22, 2, Theme::BrassLight());
 
         if (unl) {
             std::wstring title = isProf ? g_game.profiles[idx].name : g_game.evidences[idx].title;
             std::wstring sub = isProf ? g_game.profiles[idx].role : g_game.evidences[idx].tag;
-            { SolidBrush _sb(sel ? Color(255, 255, 248, 225) : Color(240, 234, 226, 212)); g.DrawString(title.c_str(), -1, &fItem, PointF((REAL)(listX + 18), (REAL)(ry + 5)), &_sb); }
-            { SolidBrush _sb(Color(210, 205, 175, 92)); g.DrawString(sub.c_str(), -1, &fSub, PointF((REAL)(listX + 18), (REAL)(ry + 23)), &_sb); }
+            drawTextLeft(g, title, fItem, RectF((REAL)(listX + 22), (REAL)(ry + 4), (REAL)(listW - 46), 18), sel ? Color(255, 255, 246, 220) : Theme::Parchment());
+            drawTextLeft(g, sub, fSub, RectF((REAL)(listX + 22), (REAL)(ry + 22), (REAL)(listW - 46), 16), Theme::Sepia());
         } else {
-            { SolidBrush _sb(Color(145, 135, 128, 122)); g.DrawString(L"???  (미확인)", -1, &fItem, PointF((REAL)(listX + 18), (REAL)(ry + 12)), &_sb); }
+            drawTextLeft(g, L"???  (미확인)", fItem, RectF((REAL)(listX + 22), (REAL)ry, (REAL)(listW - 46), (REAL)(rowH - 6)), Theme::Muted());
         }
     }
 
-    // 스크롤바
     if (maxScroll > 0) {
         int sbX = listX + listW - 10, sbY = listY + 10, sbH = listH - 20;
-        fillRoundRect(g, sbX, sbY, 4, sbH, 2, Color(90, 80, 72, 68));
+        fillRoundRect(g, sbX, sbY, 4, sbH, 2, Color(85, 82, 72, 66));
         int thumbH = std::max(32, sbH * visibleRows / itemCount);
         int thumbY = sbY + (sbH - thumbH) * g_game.recordScrollOffset / maxScroll;
-        fillRoundRect(g, sbX, thumbY, 4, thumbH, 2, Color(210, 212, 175, 75));
+        fillRoundRect(g, sbX, thumbY, 4, thumbH, 2, Theme::BrassMid());
     }
 
     // 우측 상세 패널
-    int dx = mx + 434, dy = my + 74, dw = mw - 458, dh = mh - 124;
-    fillRoundRect(g, dx, dy, dw, dh, 8, Color(225, 14, 13, 19));
-    drawRoundRectBorder(g, dx, dy, dw, dh, 8, Color(175, 200, 165, 65), 1.2f);
+    int dx = mx + 432, dy = my + 82, dw = mw - 458, dh = mh - 134;
+    fillRoundRectGrad(g, dx, dy, dw, dh, 8, Color(230, 20, 16, 24), Color(235, 12, 10, 16));
+    drawRoundRectBorder(g, dx, dy, dw, dh, 8, Color(165, 202, 166, 74), 1.2f);
 
     if (g_game.selectedRecordIndex >= 0 && g_game.selectedRecordIndex < itemCount) {
         bool unl = isProf ? g_game.profiles[g_game.selectedRecordIndex].unlocked : g_game.evidences[g_game.selectedRecordIndex].unlocked;
@@ -1890,61 +2114,61 @@ void renderCourtRecordModal(Graphics& g) {
             std::wstring sub = isProf ? g_game.profiles[g_game.selectedRecordIndex].role : g_game.evidences[g_game.selectedRecordIndex].tag;
             std::wstring desc = isProf ? g_game.profiles[g_game.selectedRecordIndex].desc : g_game.evidences[g_game.selectedRecordIndex].desc;
 
-            int textX = dx + 26;
+            int textX = dx + 28;
+            int sepY = dy + 124;
             if (isProf) {
                 Image* port = g_game.getProfilePortrait(g_game.profiles[g_game.selectedRecordIndex].id);
                 if (port) {
-                    int pw = 132, ph = 176;
-                    fillRoundRect(g, dx + 24, dy + 24, pw, ph, 8, Color(210, 26, 22, 32));
-                    drawRoundRectBorder(g, dx + 24, dy + 24, pw, ph, 8, Color(195, 200, 165, 65), 1.2f);
-                    drawSprite(g, port, dx + 28, dy + 28, pw - 8, ph - 8, false, false);
-                    textX = dx + 174;
+                    int pw = 136, ph = 182;
+                    fillRoundRectGrad(g, dx + 24, dy + 24, pw, ph, 8, Color(230, 44, 34, 42), Color(230, 20, 16, 24));
+                    drawRoundRectBorder(g, dx + 24, dy + 24, pw, ph, 8, Theme::BrassMid(), 1.2f);
+                    drawSpriteFocused(g, port, dx + 28, dy + 28, pw - 8, ph - 8, false, 1.0f);
+                    textX = dx + 178;
+                    sepY = dy + 224;
                 }
             }
 
-            Gdiplus::Font fTitle(L"맑은 고딕", 20, FontStyleBold, UnitPixel);
+            Gdiplus::Font fTitle(L"바탕", 22, FontStyleBold, UnitPixel);
             Gdiplus::Font fTag(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
             Gdiplus::Font fDesc(L"맑은 고딕", 16, FontStyleRegular, UnitPixel);
 
-            { SolidBrush _sb(Color(255, 245, 218, 125)); g.DrawString(title.c_str(), -1, &fTitle, RectF((REAL)textX, (REAL)(dy + 34), (REAL)(dx + dw - textX - 24), 60), NULL, &_sb); }
-            { SolidBrush _sb(Color(225, 205, 175, 92)); g.DrawString(sub.c_str(), -1, &fTag, PointF((REAL)textX, (REAL)(dy + 86)), &_sb); }
-
-            Pen pSep(Color(115, 200, 165, 65), 1.0f);
-            int sepY = isProf ? (dy + 220) : (dy + 124);
-            g.DrawLine(&pSep, dx + 24, sepY, dx + dw - 24, sepY);
-
-            { SolidBrush _sb(Color(245, 236, 228, 214)); g.DrawString(desc.c_str(), -1, &fDesc, RectF((REAL)(dx + 26), (REAL)(sepY + 20), (REAL)(dw - 52), (REAL)(dh - (sepY - dy) - 36)), NULL, &_sb); }
+            {
+                SolidBrush tb(Theme::BrassLight());
+                g.DrawString(title.c_str(), -1, &fTitle, RectF((REAL)textX, (REAL)(dy + 34), (REAL)(dx + dw - textX - 24), 60), NULL, &tb);
+            }
+            drawTextPt(g, sub, fTag, (REAL)textX, (REAL)(dy + 90), Theme::Sepia());
+            drawOrnamentalRule(g, dx + 26, dx + dw - 26, sepY, Color(90, 206, 170, 82), Theme::BrassMid());
+            {
+                SolidBrush db(Theme::Parchment());
+                g.DrawString(desc.c_str(), -1, &fDesc, RectF((REAL)(dx + 28), (REAL)(sepY + 22), (REAL)(dw - 56), (REAL)(dh - (sepY - dy) - 38)), NULL, &db);
+            }
         } else {
-            StringFormat sfC;
-            sfC.SetAlignment(StringAlignmentCenter);
-            sfC.SetLineAlignment(StringAlignmentCenter);
             Gdiplus::Font fLock(L"맑은 고딕", 15, FontStyleBold, UnitPixel);
-            { SolidBrush _sb(Color(165, 155, 146, 138)); g.DrawString(L"아직 확보되지 않은 항목입니다.\n저택을 조사하여 단서를 수집하세요.", -1, &fLock, RectF((REAL)dx, (REAL)dy, (REAL)dw, (REAL)dh), &sfC, &_sb); }
+            drawTextCentered(g, L"아직 확보되지 않은 항목입니다.\n저택을 조사하여 단서를 수집하세요.", fLock, RectF((REAL)dx, (REAL)dy, (REAL)dw, (REAL)dh), Theme::Muted());
         }
     }
 
-    StringFormat sfC;
-    sfC.SetAlignment(StringAlignmentCenter);
-    sfC.SetLineAlignment(StringAlignmentCenter);
     Gdiplus::Font fFoot(L"맑은 고딕", 12, FontStyleRegular, UnitPixel);
-    { SolidBrush _sb(Color(185, 195, 180, 155)); g.DrawString(L"↑/↓ 또는 마우스 휠로 스크롤 · 1/2 탭 전환 · Esc로 닫기", -1, &fFoot, RectF((REAL)mx, (REAL)(my + mh - 40), (REAL)mw, 28), &sfC, &_sb); }
+    drawTextCentered(g, L"↑/↓ 또는 마우스 휠로 스크롤  ·  1/2 탭 전환  ·  Esc로 닫기", fFoot, RectF((REAL)mx, (REAL)(my + mh - 40), (REAL)mw, 28), Theme::Sepia());
 }
 
 void renderManorNavModal(Graphics& g) {
-    SolidBrush dim(Color(205, 6, 5, 8));
+    SolidBrush dim(Color(202, 6, 5, 10));
     g.FillRectangle(&dim, 0, 0, VIEW_W, VIEW_H);
 
-    int mw = 920, mh = 590;
+    int mw = 940, mh = 594;
     int mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
-    drawModalPanel(g, mx, my, mw, mh);
+    drawVictorianSurface(g, mx, my, mw, mh, 12, Theme::PanelTop(), Theme::PanelBot(), true);
 
-    Gdiplus::Font fTitle(L"맑은 고딕", 20, FontStyleBold, UnitPixel);
+    Gdiplus::Font fTitle(L"바탕", 22, FontStyleBold, UnitPixel);
     Gdiplus::Font fSub(L"맑은 고딕", 12, FontStyleRegular, UnitPixel);
     Gdiplus::Font fTab(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
-    { SolidBrush _sb(Color(255, 244, 216, 125)); g.DrawString(L"서비톤 백작 저택 이동", -1, &fTitle, PointF((REAL)(mx + 26), (REAL)(my + 18)), &_sb); }
-    { SolidBrush _sb(Color(200, 200, 182, 150)); g.DrawString(L"이동할 장소를 선택하세요 (숫자키 1~5 또는 클릭)", -1, &fSub, PointF((REAL)(mx + 28), (REAL)(my + 48)), &_sb); }
-    drawPillButton(g, { mx + mw - 124, my + 20, 100, 36 }, L"닫기 (Esc)", g_hoverId == 205,
-        Color(210, 56, 26, 28), Color(240, 92, 38, 42), Color(175, 210, 105, 105), Color(255, 248, 232, 232), fTab);
+    drawTextPt(g, L"서비톤 백작 저택 이동", fTitle, (REAL)(mx + 28), (REAL)(my + 18), Theme::BrassLight());
+    drawTextPt(g, L"이동할 장소를 선택하세요  ·  숫자키 1~5 또는 클릭", fSub, (REAL)(mx + 30), (REAL)(my + 48), Theme::Sepia());
+    drawCloseButton(g, { mx + mw - 128, my + 22, 102, 36 }, g_hoverId == 205, fTab);
+
+    Pen sep(Color(75, 206, 170, 82), 1.0f);
+    g.DrawLine(&sep, mx + 26, my + 72, mx + mw - 26, my + 72);
 
     struct LocCard {
         const wchar_t* key;
@@ -1952,6 +2176,7 @@ void renderManorNavModal(Graphics& g) {
         const wchar_t* desc;
         std::wstring status;
         Color statusColor;
+        Image* thumb;
         bool isCurrent;
         bool locked;
     };
@@ -1962,96 +2187,102 @@ void renderManorNavModal(Graphics& g) {
 
     LocCard cards[5] = {
         { L"1", L"응접실", L"루시엔이 사건 파일과 용의자들의 관계를 검토 중인 곳",
-            (g_game.currentLocation == LOC_RECEPTION) ? L"현재 위치" : (recAll ? L"탐문 완료" : L"조사 가능"),
-            (g_game.currentLocation == LOC_RECEPTION) ? Color(255, 245, 215, 110) : (recAll ? Color(255, 98, 205, 145) : Color(255, 180, 205, 235)),
-            g_game.currentLocation == LOC_RECEPTION, false },
+            (g_game.currentLocation == LOC_RECEPTION) ? L"현재 위치" : (recAll ? L"✓ 탐문 완료" : L"조사 가능"),
+            (g_game.currentLocation == LOC_RECEPTION) ? Theme::BrassLight() : (recAll ? Theme::Emerald() : Color(255, 168, 206, 240)),
+            g_game.imgBgStudy.get(), g_game.currentLocation == LOC_RECEPTION, false },
         { L"2", L"아서 각하의 서재", L"초상화, 마스킹 테이프, 출입문, 창문 등 현장 단서 조사",
-            (g_game.currentLocation == LOC_STUDY) ? L"현재 위치" : (stdAll ? L"조사 완료" : L"조사 가능"),
-            (g_game.currentLocation == LOC_STUDY) ? Color(255, 245, 215, 110) : (stdAll ? Color(255, 98, 205, 145) : Color(255, 180, 205, 235)),
-            g_game.currentLocation == LOC_STUDY, false },
+            (g_game.currentLocation == LOC_STUDY) ? L"현재 위치" : (stdAll ? L"✓ 조사 완료" : L"조사 가능"),
+            (g_game.currentLocation == LOC_STUDY) ? Theme::BrassLight() : (stdAll ? Theme::Emerald() : Color(255, 168, 206, 240)),
+            g_game.imgBgCrimeScene.get(), g_game.currentLocation == LOC_STUDY, false },
         { L"3", L"정원", L"조각상 뒤에서 울고 있는 빅토리아 양을 만날 수 있는 곳",
-            g_game.visitedGarden ? L"방문 완료" : L"신규 이벤트",
-            g_game.visitedGarden ? Color(255, 98, 205, 145) : Color(255, 245, 200, 90),
-            false, false },
+            g_game.visitedGarden ? L"✓ 방문 완료" : L"NEW",
+            g_game.visitedGarden ? Theme::Emerald() : Theme::Amber(),
+            g_game.imgBgWindowZoom.get(), false, false },
         { L"4", L"하인들의 침소", L"하녀장 발레리아에게 사건 당시 상황과 증언을 듣는 곳",
-            (g_game.currentLocation == LOC_SERVANTS) ? L"현재 위치" : (srvAll ? L"탐문 완료" : (g_game.visitedServants ? L"조사 가능" : L"신규 인물")),
-            (g_game.currentLocation == LOC_SERVANTS) ? Color(255, 245, 215, 110) : (srvAll ? Color(255, 98, 205, 145) : Color(255, 245, 200, 90)),
-            g_game.currentLocation == LOC_SERVANTS, false },
+            (g_game.currentLocation == LOC_SERVANTS) ? L"현재 위치" : (srvAll ? L"✓ 탐문 완료" : (g_game.visitedServants ? L"조사 가능" : L"NEW")),
+            (g_game.currentLocation == LOC_SERVANTS) ? Theme::BrassLight() : (srvAll ? Theme::Emerald() : Theme::Amber()),
+            g_game.imgBgMansionGate.get(), g_game.currentLocation == LOC_SERVANTS, false },
         { L"5", L"오후 5시 AI 추리 세션", L"수집한 단서를 바탕으로 루시엔과 3가지 핵심 모순을 추리",
             g_game.discussedChamberlain ? L"추리 가능" : L"잠김",
-            g_game.discussedChamberlain ? Color(255, 255, 218, 108) : Color(255, 155, 145, 138),
-            false, !g_game.discussedChamberlain }
+            g_game.discussedChamberlain ? Theme::BrassLight() : Theme::Muted(),
+            g_game.imgBgOffice.get(), false, !g_game.discussedChamberlain }
     };
 
-    Gdiplus::Font fKey(L"Georgia", 16, FontStyleBold, UnitPixel);
+    Gdiplus::Font fKey(L"Georgia", 13, FontStyleBold, UnitPixel);
     Gdiplus::Font fName(L"맑은 고딕", 16, FontStyleBold, UnitPixel);
     Gdiplus::Font fDesc(L"맑은 고딕", 13, FontStyleRegular, UnitPixel);
     Gdiplus::Font fBadge(L"맑은 고딕", 11, FontStyleBold, UnitPixel);
-    StringFormat sfC;
-    sfC.SetAlignment(StringAlignmentCenter);
-    sfC.SetLineAlignment(StringAlignmentCenter);
 
     for (int i = 0; i < 5; ++i) {
-        int cx = mx + 26, cy = my + 80 + i * 94, cw = mw - 52, ch = 82;
+        int cx = mx + 26, cy = my + 86 + i * 96, cw = mw - 52, ch = 84;
         bool hov = (g_hoverId == 200 + i);
-        Color bg = cards[i].isCurrent ? Color(235, 52, 38, 24) : (hov && !cards[i].locked ? Color(235, 44, 34, 42) : (cards[i].locked ? Color(175, 20, 18, 24) : Color(215, 26, 22, 30)));
-        Color bdr = cards[i].isCurrent ? Color(245, 240, 205, 100) : (hov && !cards[i].locked ? Color(245, 232, 198, 102) : (cards[i].locked ? Color(80, 105, 98, 95) : Color(150, 180, 148, 68)));
+        Color topC = cards[i].isCurrent ? Color(240, 62, 46, 28) : (hov && !cards[i].locked ? Color(238, 48, 38, 46) : (cards[i].locked ? Color(170, 22, 18, 26) : Color(215, 28, 23, 32)));
+        Color botC = cards[i].isCurrent ? Color(240, 40, 28, 18) : (cards[i].locked ? Color(170, 16, 14, 20) : Color(215, 18, 15, 22));
+        Color bdr  = cards[i].isCurrent ? Theme::BrassLight() : (hov && !cards[i].locked ? Color(245, 234, 198, 110) : (cards[i].locked ? Color(75, 108, 102, 98) : Color(135, 182, 148, 72)));
 
-        fillRoundRect(g, cx, cy, cw, ch, 9, bg);
+        fillRoundRectGrad(g, cx, cy, cw, ch, 9, topC, botC);
         drawRoundRectBorder(g, cx, cy, cw, ch, 9, bdr, (cards[i].isCurrent || hov) ? 1.5f : 1.0f);
 
-        fillRoundRect(g, cx + 14, cy + 16, 46, 50, 6, cards[i].locked ? Color(130, 38, 34, 42) : Color(215, 52, 38, 26));
-        drawRoundRectBorder(g, cx + 14, cy + 16, 46, 50, 6, cards[i].locked ? Color(80, 110, 102, 100) : Color(190, 212, 175, 65), 1.0f);
-        { SolidBrush _sb(cards[i].locked ? Color(140, 155, 148, 142) : Color(255, 248, 222, 130)); g.DrawString(cards[i].key, -1, &fKey, RectF((REAL)(cx + 14), (REAL)(cy + 16), 46, 50), &sfC, &_sb); }
+        // 장소 썸네일
+        int tx = cx + 12, ty = cy + 11, tw = 104, th = 62;
+        if (cards[i].thumb) {
+            drawImageCoverRounded(g, cards[i].thumb, tx, ty, tw, th, 6);
+            if (cards[i].locked) fillRoundRect(g, tx, ty, tw, th, 6, Color(150, 10, 10, 14));
+        } else {
+            fillRoundRect(g, tx, ty, tw, th, 6, Color(200, 22, 18, 26));
+        }
+        drawRoundRectBorder(g, tx, ty, tw, th, 6, cards[i].locked ? Color(80, 110, 102, 96) : Color(175, 212, 175, 82), 1.0f);
 
-        // 이름 측정 후 상태 배지를 겹치지 않게 배치
+        // 썸네일 좌상단 단축키 뱃지
+        fillRoundRect(g, tx + 5, ty + 5, 24, 22, 4, Color(220, 18, 15, 22));
+        drawRoundRectBorder(g, tx + 5, ty + 5, 24, 22, 4, cards[i].locked ? Color(90, 115, 110, 102) : Theme::BrassMid(), 1.0f);
+        drawTextCentered(g, cards[i].key, fKey, RectF((REAL)(tx + 5), (REAL)(ty + 5), 24, 22), cards[i].locked ? Theme::Muted() : Theme::BrassLight());
+
+        // 장소명 + 배지 (겹침 방지 MeasureString)
         RectF nm;
         g.MeasureString(cards[i].name, -1, &fName, PointF(0, 0), &nm);
-        { SolidBrush _sb(cards[i].locked ? Color(165, 162, 156, 150) : Color(255, 248, 242, 228)); g.DrawString(cards[i].name, -1, &fName, PointF((REAL)(cx + 76), (REAL)(cy + 16)), &_sb); }
+        drawTextPt(g, cards[i].name, fName, (REAL)(cx + 132), (REAL)(cy + 16), cards[i].locked ? Theme::Muted() : Theme::Parchment());
 
-        int bx = cx + 76 + (int)nm.Width + 14;
-        int bw = 86, bh = 22;
-        fillRoundRect(g, bx, cy + 18, bw, bh, 5, Color(165, 18, 16, 22));
+        int bx = cx + 132 + (int)nm.Width + 14;
+        int bw = 92, bh = 22;
+        fillRoundRect(g, bx, cy + 18, bw, bh, 5, Color(175, 16, 14, 20));
         drawRoundRectBorder(g, bx, cy + 18, bw, bh, 5, cards[i].statusColor, 1.0f);
-        { SolidBrush _sb(cards[i].statusColor); g.DrawString(cards[i].status.c_str(), -1, &fBadge, RectF((REAL)bx, (REAL)(cy + 18), (REAL)bw, (REAL)bh), &sfC, &_sb); }
+        drawTextCentered(g, cards[i].status, fBadge, RectF((REAL)bx, (REAL)(cy + 18), (REAL)bw, (REAL)bh), cards[i].statusColor);
 
-        { SolidBrush _sb(cards[i].locked ? Color(145, 145, 138, 134) : Color(215, 212, 204, 192)); g.DrawString(cards[i].desc, -1, &fDesc, PointF((REAL)(cx + 76), (REAL)(cy + 48)), &_sb); }
+        drawTextPt(g, cards[i].desc, fDesc, (REAL)(cx + 132), (REAL)(cy + 48), cards[i].locked ? Color(138, 142, 136, 130) : Theme::Sepia());
 
         std::wstring actTxt = cards[i].isCurrent ? L"머무름" : (cards[i].locked ? L"조사 필요" : L"이동 →");
-        drawPillButton(g, { cx + cw - 134, cy + 20, 114, 42 }, actTxt.c_str(), hov && !cards[i].locked,
-            cards[i].locked ? Color(140, 32, 28, 34) : Color(220, 48, 34, 24),
-            Color(245, 84, 58, 32), bdr,
-            cards[i].locked ? Color(140, 155, 148, 142) : Color(255, 248, 232, 190), fTab);
+        drawButton(g, { cx + cw - 134, cy + 21, 114, 42 }, actTxt.c_str(), hov && !cards[i].locked,
+            (i == 4 && !cards[i].locked), cards[i].locked || cards[i].isCurrent, fTab);
     }
 }
 
 void renderBacklogModal(Graphics& g) {
-    SolidBrush dim(Color(205, 6, 5, 8));
+    SolidBrush dim(Color(202, 6, 5, 10));
     g.FillRectangle(&dim, 0, 0, VIEW_W, VIEW_H);
 
-    int mw = 920, mh = 580;
+    int mw = 920, mh = 584;
     int mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
-    drawModalPanel(g, mx, my, mw, mh);
+    drawVictorianSurface(g, mx, my, mw, mh, 12, Theme::PanelTop(), Theme::PanelBot(), true);
 
-    Gdiplus::Font fTitle(L"맑은 고딕", 18, FontStyleBold, UnitPixel);
+    Gdiplus::Font fTitle(L"바탕", 20, FontStyleBold, UnitPixel);
     Gdiplus::Font fTab(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
-    { SolidBrush _sb(Color(255, 244, 216, 125)); g.DrawString(L"대화 기록", -1, &fTitle, PointF((REAL)(mx + 26), (REAL)(my + 22)), &_sb); }
-    drawPillButton(g, { mx + mw - 124, my + 20, 100, 36 }, L"닫기 (Esc)", g_hoverId == 200,
-        Color(210, 56, 26, 28), Color(240, 92, 38, 42), Color(175, 210, 105, 105), Color(255, 248, 232, 232), fTab);
+    drawTextPt(g, L"대화 기록", fTitle, (REAL)(mx + 28), (REAL)(my + 24), Theme::BrassLight());
+    drawCloseButton(g, { mx + mw - 128, my + 22, 102, 36 }, g_hoverId == 200, fTab);
 
-    int lx = mx + 26, ly = my + 72, lw = mw - 52, lh = mh - 118;
-    fillRoundRect(g, lx, ly, lw, lh, 8, Color(215, 12, 11, 16));
-    drawRoundRectBorder(g, lx, ly, lw, lh, 8, Color(145, 175, 145, 65), 1.0f);
+    Pen sep(Color(75, 206, 170, 82), 1.0f);
+    g.DrawLine(&sep, mx + 26, my + 68, mx + mw - 26, my + 68);
 
-    Gdiplus::Font fSp(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
+    int lx = mx + 26, ly = my + 82, lw = mw - 52, lh = mh - 132;
+    fillRoundRect(g, lx, ly, lw, lh, 8, Color(205, 11, 10, 15));
+    drawRoundRectBorder(g, lx, ly, lw, lh, 8, Color(125, 182, 148, 72), 1.0f);
+
+    Gdiplus::Font fSp(L"바탕", 14, FontStyleBold, UnitPixel);
     Gdiplus::Font fTx(L"맑은 고딕", 14, FontStyleRegular, UnitPixel);
 
     int total = (int)g_game.dialogueHistory.size();
     if (total == 0) {
-        StringFormat sfC;
-        sfC.SetAlignment(StringAlignmentCenter);
-        sfC.SetLineAlignment(StringAlignmentCenter);
-        { SolidBrush _sb(Color(165, 165, 158, 150)); g.DrawString(L"아직 대화 기록이 없습니다.", -1, &fTx, RectF((REAL)lx, (REAL)ly, (REAL)lw, (REAL)lh), &sfC, &_sb); }
+        drawTextCentered(g, L"아직 대화 기록이 없습니다.", fTx, RectF((REAL)lx, (REAL)ly, (REAL)lw, (REAL)lh), Theme::Muted());
         return;
     }
 
@@ -2070,77 +2301,96 @@ void renderBacklogModal(Graphics& g) {
         int ry = ly + 10 + v * rowH;
 
         Color accent = getSpeakerAccent(entry.first);
-        { SolidBrush _sb(accent); g.DrawString(entry.first.c_str(), -1, &fSp, PointF((REAL)(lx + 18), (REAL)ry), &_sb); }
-        { SolidBrush _sb(Color(240, 232, 224, 212)); g.DrawString(entry.second.c_str(), -1, &fTx, RectF((REAL)(lx + 130), (REAL)ry, (REAL)(lw - 156), (REAL)(rowH - 12)), NULL, &_sb); }
-        Pen pSep(Color(45, 200, 175, 105), 1.0f);
-        g.DrawLine(&pSep, lx + 16, ry + rowH - 8, lx + lw - 16, ry + rowH - 8);
+        fillRoundRect(g, lx + 16, ry + 2, 3, rowH - 18, 2, accent);
+        drawTextPt(g, entry.first, fSp, (REAL)(lx + 28), (REAL)(ry + 2), accent);
+        {
+            SolidBrush tb(Theme::Parchment());
+            g.DrawString(entry.second.c_str(), -1, &fTx, RectF((REAL)(lx + 144), (REAL)ry, (REAL)(lw - 178), (REAL)(rowH - 12)), NULL, &tb);
+        }
+        Pen pSep(Color(42, 206, 174, 96), 1.0f);
+        g.DrawLine(&pSep, lx + 20, ry + rowH - 8, lx + lw - 24, ry + rowH - 8);
     }
 
-    StringFormat sfC;
-    sfC.SetAlignment(StringAlignmentCenter);
-    sfC.SetLineAlignment(StringAlignmentCenter);
+    if (maxScroll > 0) {
+        int sbX = lx + lw - 10, sbY = ly + 10, sbH = lh - 20;
+        fillRoundRect(g, sbX, sbY, 4, sbH, 2, Color(85, 82, 72, 66));
+        int thumbH = std::max(32, sbH * visible / total);
+        int thumbY = sbY + (sbH - thumbH) * (maxScroll - g_game.backlogScrollOffset) / maxScroll;
+        fillRoundRect(g, sbX, thumbY, 4, thumbH, 2, Theme::BrassMid());
+    }
+
     Gdiplus::Font fFoot(L"맑은 고딕", 12, FontStyleRegular, UnitPixel);
-    { SolidBrush _sb(Color(185, 195, 180, 155)); g.DrawString(L"마우스 휠 또는 ↑/↓로 이전 대화 보기 · L / Esc로 닫기", -1, &fFoot, RectF((REAL)mx, (REAL)(my + mh - 40), (REAL)mw, 28), &sfC, &_sb); }
+    drawTextCentered(g, L"마우스 휠 또는 ↑/↓로 스크롤  ·  L / Esc로 닫기", fFoot, RectF((REAL)mx, (REAL)(my + mh - 40), (REAL)mw, 28), Theme::Sepia());
 }
 
 void renderDay1CompleteScreen(Graphics& g) {
     drawImageCover(g, g_game.imgBgMansionGate.get(), 0, 0, VIEW_W, VIEW_H, 1.0f);
-    SolidBrush dim(Color(190, 10, 10, 15));
+    SolidBrush dim(Color(192, 8, 8, 12));
     g.FillRectangle(&dim, 0, 0, VIEW_W, VIEW_H);
 
-    int cw = 640, ch = 360;
+    int cw = 640, ch = 368;
     int cx = (VIEW_W - cw) / 2, cy = (VIEW_H - ch) / 2;
-    drawModalPanel(g, cx, cy, cw, ch);
+    drawVictorianSurface(g, cx, cy, cw, ch, 12, Theme::PanelTop(), Theme::PanelBot(), true);
 
-    StringFormat sfC;
-    sfC.SetAlignment(StringAlignmentCenter);
-    sfC.SetLineAlignment(StringAlignmentCenter);
     Gdiplus::Font fSub(L"Georgia", 13, FontStyleBold, UnitPixel);
-    Gdiplus::Font fTitle(L"맑은 고딕", 28, FontStyleBold, UnitPixel);
+    Gdiplus::Font fTitle(L"바탕", 30, FontStyleBold, UnitPixel);
     Gdiplus::Font fStat(L"맑은 고딕", 16, FontStyleRegular, UnitPixel);
     Gdiplus::Font fBtn(L"맑은 고딕", 14, FontStyleBold, UnitPixel);
 
-    { SolidBrush _sb(Color(235, 212, 175, 75)); g.DrawString(L"DAY 1 COMPLETE", -1, &fSub, RectF((REAL)cx, (REAL)(cy + 36), (REAL)cw, 24), &sfC, &_sb); }
-    { SolidBrush _sb(Color(255, 248, 242, 228)); g.DrawString(L"1일차 수사 종료", -1, &fTitle, RectF((REAL)cx, (REAL)(cy + 68), (REAL)cw, 44), &sfC, &_sb); }
+    drawTextCentered(g, L"DAY 1 COMPLETE", fSub, RectF((REAL)cx, (REAL)(cy + 36), (REAL)cw, 24), Theme::BrassMid());
+    drawTextCentered(g, L"1일차 수사 종료", fTitle, RectF((REAL)cx, (REAL)(cy + 68), (REAL)cw, 44), Theme::Parchment());
 
     std::wstring stats = L"등록 인물  " + std::to_wstring(g_game.countUnlockedProfiles()) + L" / " + std::to_wstring((int)g_game.profiles.size()) +
                          L"     ·     확보 단서  " + std::to_wstring(g_game.countUnlockedEvidences()) + L" / " + std::to_wstring((int)g_game.evidences.size());
-    { SolidBrush _sb(Color(230, 225, 200, 130)); g.DrawString(stats.c_str(), -1, &fStat, RectF((REAL)cx, (REAL)(cy + 132), (REAL)cw, 32), &sfC, &_sb); }
-
-    Pen sep(Color(115, 200, 165, 65), 1.0f);
-    g.DrawLine(&sep, cx + 80, cy + 184, cx + cw - 80, cy + 184);
+    drawTextCentered(g, stats, fStat, RectF((REAL)cx, (REAL)(cy + 132), (REAL)cw, 32), Theme::BrassLight());
+    drawOrnamentalRule(g, cx + 80, cx + cw - 80, cy + 186, Color(115, 206, 170, 82), Theme::BrassLight());
 
     const wchar_t* labels[4] = { L"타이틀 화면", L"수사 수첩 보기", L"클리어 기록 저장", L"게임 종료" };
     for (int i = 0; i < 4; ++i) {
         int bx = cx + 56 + (i % 2) * 272;
-        int by = cy + 210 + (i / 2) * 60;
-        drawPillButton(g, { bx, by, 256, 46 }, labels[i], g_hoverId == 200 + i,
-            i == 0 ? Color(235, 58, 42, 24) : Color(220, 28, 25, 34),
-            i == 0 ? Color(248, 92, 66, 34) : Color(240, 50, 42, 58),
-            i == 0 ? Color(235, 232, 196, 88) : Color(155, 185, 155, 75),
-            Color(255, 248, 240, 224), fBtn);
+        int by = cy + 214 + (i / 2) * 60;
+        drawButton(g, { bx, by, 256, 46 }, labels[i], g_hoverId == 200 + i, i == 0, false, fBtn);
     }
 }
 
 void renderToast(Graphics& g) {
     if (!g_game.notice.active) return;
-    int tw = 440, th = 56;
-    int tx = (VIEW_W - tw) / 2, ty = 60;
-    float alphaFactor = 1.0f;
-    if (g_game.notice.timer < 25) alphaFactor = (float)g_game.notice.timer / 25.0f;
-    BYTE a = (BYTE)(242 * alphaFactor);
-    BYTE ab = (BYTE)(235 * alphaFactor);
 
-    fillRoundRect(g, tx, ty, tw, th, 8, Color(a, 18, 16, 22));
-    drawRoundRectBorder(g, tx, ty, tw, th, 8, Color(ab, 225, 190, 82), 1.4f);
+    // 우상단 토스트: 모든 모달·스테퍼·캐릭터와 겹치지 않도록 깔끔하게 배치
+    int tw = 340, th = 54;
+    int tx = VIEW_W - tw - 24;
+    int ty = 112;
+    if (g_game.currentMode == MODE_SAVE_LOAD || g_game.currentMode == MODE_COURT_RECORD ||
+        g_game.currentMode == MODE_MANOR_NAV || g_game.currentMode == MODE_BACKLOG) {
+        return; // 모달 열림 중에는 뒷배경 토스트를 잠시 숨겨 깔끔하게 유지
+    } else if (g_game.getEffectiveMode() == MODE_AI_DEDUCTION) {
+        tx = (VIEW_W - tw) / 2;
+        ty = 112;
+    } else {
+        ty = 62;
+    }
 
-    Gdiplus::Font fT(L"맑은 고딕", 12, FontStyleBold, UnitPixel);
-    Gdiplus::Font fN(L"맑은 고딕", 14, FontStyleBold, UnitPixel);
-    StringFormat sfC;
-    sfC.SetAlignment(StringAlignmentCenter);
-    sfC.SetLineAlignment(StringAlignmentCenter);
-    { SolidBrush _sb(Color(a, 240, 208, 105)); g.DrawString(g_game.notice.title.c_str(), -1, &fT, RectF((REAL)tx, (REAL)(ty + 6), (REAL)tw, 20), &sfC, &_sb); }
-    { SolidBrush _sb(Color(a, 250, 245, 232)); g.DrawString(g_game.notice.name.c_str(), -1, &fN, RectF((REAL)tx, (REAL)(ty + 26), (REAL)tw, 24), &sfC, &_sb); }
+    float alphaF = 1.0f;
+    if (g_game.notice.timer < 28) alphaF = (float)g_game.notice.timer / 28.0f;
+    float slideIn = 1.0f;
+    int elapsed = g_game.noticeMaxTimer - g_game.notice.timer;
+    if (elapsed < 12) slideIn = (float)elapsed / 12.0f;
+    tx += (int)((1.0f - slideIn) * 26.0f);
+    alphaF *= slideIn;
+
+    BYTE a = (BYTE)(242 * alphaF);
+    BYTE ab = (BYTE)(225 * alphaF);
+    Color accent = g_game.notice.isProfile ? Color(a, 112, 208, 162) : Color(a, 232, 196, 102);
+
+    fillRoundRect(g, tx + 2, ty + 4, tw, th, 8, Color((BYTE)(110 * alphaF), 0, 0, 0));
+    fillRoundRectGrad(g, tx, ty, tw, th, 8, Color(a, 28, 22, 32), Color(a, 16, 13, 20));
+    drawRoundRectBorder(g, tx, ty, tw, th, 8, Color(ab, 208, 174, 86), 1.2f);
+    fillRoundRect(g, tx + 8, ty + 10, 4, th - 20, 2, accent);
+
+    Gdiplus::Font fT(L"맑은 고딕", 11, FontStyleBold, UnitPixel);
+    Gdiplus::Font fN(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
+    drawTextLeft(g, g_game.notice.title, fT, RectF((REAL)(tx + 22), (REAL)(ty + 8), (REAL)(tw - 34), 16), accent);
+    drawTextLeft(g, g_game.notice.name, fN, RectF((REAL)(tx + 22), (REAL)(ty + 26), (REAL)(tw - 34), 20), Color(a, 246, 240, 228));
 }
 
 // ============================================================================
@@ -2150,14 +2400,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
     switch (message) {
     case WM_CREATE: {
         g_hMainWindow = hWnd;
+        enableDarkTitleBar(hWnd);
         g_audio.init();
         g_audio.playBgm(L"assets/music/Before_the_City_Wakes.mp3");
-        SetTimer(hWnd, 1, 16, NULL); // ~60 FPS smooth animations
+        SetTimer(hWnd, 1, 16, NULL);
 
         g_hwndDeductionEdit = CreateWindowExW(
             0, L"EDIT", L"",
             WS_CHILD | ES_LEFT | ES_AUTOHSCROLL,
-            68, 644, 816, 28,
+            68, 640, 812, 30,
             hWnd, (HMENU)1001,
             ((LPCREATESTRUCT)lParam)->hInstance, NULL
         );
@@ -2169,6 +2420,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             L"맑은 고딕"
         );
         SendMessage(g_hwndDeductionEdit, WM_SETFONT, (WPARAM)hEditFont, TRUE);
+        SendMessageW(g_hwndDeductionEdit, EM_SETCUEBANNER, TRUE,
+            (LPARAM)L"단서 간의 모순이나 이유를 문장으로 입력하고 Enter를 누르세요...");
         g_oldEditProc = (WNDPROC)SetWindowLongPtr(g_hwndDeductionEdit, GWLP_WNDPROC, (LONG_PTR)DeductionEditSubclassProc);
         ShowWindow(g_hwndDeductionEdit, SW_HIDE);
 
@@ -2178,9 +2431,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_CTLCOLOREDIT: {
         if ((HWND)lParam == g_hwndDeductionEdit) {
             HDC hdcEdit = (HDC)wParam;
-            SetTextColor(hdcEdit, RGB(248, 244, 235));
-            SetBkColor(hdcEdit, RGB(22, 24, 34));
-            static HBRUSH hBrush = CreateSolidBrush(RGB(22, 24, 34));
+            SetTextColor(hdcEdit, RGB(246, 240, 228));
+            SetBkColor(hdcEdit, RGB(20, 22, 32));
+            static HBRUSH hBrush = CreateSolidBrush(RGB(20, 22, 32));
             return (LRESULT)hBrush;
         }
         break;
@@ -2222,6 +2475,22 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         bool redraw = false;
         g_game.animTick++;
 
+        // 부드러운 화자 포커스 보간
+        float targetL = (g_game.curLeftChar != CHAR_NONE && g_game.curActiveChar == g_game.curLeftChar) ? 1.0f : 0.0f;
+        float targetR = (g_game.curRightChar != CHAR_NONE && g_game.curActiveChar == g_game.curRightChar) ? 1.0f : 0.0f;
+        if (fabsf(g_game.leftFocus - targetL) > 0.01f) {
+            g_game.leftFocus += (targetL - g_game.leftFocus) * 0.22f;
+            redraw = true;
+        } else {
+            g_game.leftFocus = targetL;
+        }
+        if (fabsf(g_game.rightFocus - targetR) > 0.01f) {
+            g_game.rightFocus += (targetR - g_game.rightFocus) * 0.22f;
+            redraw = true;
+        } else {
+            g_game.rightFocus = targetR;
+        }
+
         if (g_game.bgFadeAlpha < 1.0f) {
             g_game.bgFadeAlpha += 0.08f;
             if (g_game.bgFadeAlpha > 1.0f) g_game.bgFadeAlpha = 1.0f;
@@ -2234,7 +2503,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 redraw = true;
             }
         } else if (g_game.currentMode == MODE_OPENING_SCRIPT || g_game.currentMode == MODE_ACTIVE_SEQUENCE) {
-            redraw = true; // ▼ 바운스 애니메이션
+            redraw = true;
         }
         if (g_game.notice.active) {
             g_game.notice.timer--;
@@ -2264,14 +2533,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         break;
     }
     case WM_KEYDOWN: {
-        // 전역 음소거 토글 (추리 입력 중이 아닐 때)
         if ((wParam == 'V' || wParam == 'v') && g_game.currentMode != MODE_AI_DEDUCTION) {
             g_audio.toggleMute();
             InvalidateRect(hWnd, NULL, FALSE);
             return 0;
         }
-
-        // 타이핑 중이면 즉시 완료
         if (g_game.isTyping && (wParam == VK_SPACE || wParam == VK_RETURN)) {
             g_game.finishTyping();
             InvalidateRect(hWnd, NULL, FALSE);
@@ -2286,19 +2552,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             InvalidateRect(hWnd, NULL, FALSE);
             return 0;
         }
-
         if (g_game.currentMode == MODE_DAY1_COMPLETE) {
             if (wParam == '1') {
                 g_game.currentMode = MODE_TITLE_SCREEN;
                 g_audio.playBgm(L"assets/music/Before_the_City_Wakes.mp3");
                 g_game.notifyBgCheck();
-            } else if (wParam == '2' || wParam == 'C' || wParam == 'c') {
-                g_game.openCourtRecord();
-            } else if (wParam == '3' || wParam == 'S' || wParam == 's') {
-                g_game.openSaveLoadModal(true);
-            } else if (wParam == '4') {
-                PostQuitMessage(0);
-            }
+            } else if (wParam == '2' || wParam == 'C' || wParam == 'c') g_game.openCourtRecord();
+            else if (wParam == '3' || wParam == 'S' || wParam == 's') g_game.openSaveLoadModal(true);
+            else if (wParam == '4') PostQuitMessage(0);
             InvalidateRect(hWnd, NULL, FALSE);
             return 0;
         }
@@ -2333,9 +2594,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 int slot = (int)(wParam - '0');
                 if (g_game.isSaveModeInModal) g_game.saveToSlot(slot);
                 else if (g_game.saveSlots[slot - 1].exists) g_game.loadFromSlot(slot);
-            } else if (wParam == VK_ESCAPE || wParam == VK_BACK) {
-                g_game.closeModal();
-            }
+            } else if (wParam == VK_ESCAPE || wParam == VK_BACK) g_game.closeModal();
             InvalidateRect(hWnd, NULL, FALSE);
             return 0;
         }
@@ -2349,9 +2608,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             } else if (wParam == VK_DOWN) {
                 if (g_game.selectedRecordIndex < itemCount - 1) g_game.selectedRecordIndex++;
                 if (g_game.selectedRecordIndex >= g_game.recordScrollOffset + 9) g_game.recordScrollOffset = g_game.selectedRecordIndex - 8;
-            } else if (wParam == VK_ESCAPE || wParam == VK_BACK) {
-                g_game.closeModal();
-            }
+            } else if (wParam == VK_ESCAPE || wParam == VK_BACK) g_game.closeModal();
             InvalidateRect(hWnd, NULL, FALSE);
             return 0;
         }
@@ -2394,49 +2651,47 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
 
         if (g_game.currentMode == MODE_TITLE_SCREEN) {
             for (int i = 0; i < 4; ++i) {
-                UiRect r = { 86, 354 + i * 62, 330, 48 };
-                if (r.contains(x, y)) { g_hoverId = 200 + i; break; }
+                if (UiRect{ 88, 354 + i * 62, 344, 48 }.contains(x, y)) { g_hoverId = 200 + i; break; }
             }
         } else if (g_game.currentMode == MODE_DAY1_COMPLETE) {
-            int cw = 640, ch = 360, cx = (VIEW_W - cw) / 2, cy = (VIEW_H - ch) / 2;
+            int cw = 640, ch = 368, cx = (VIEW_W - cw) / 2, cy = (VIEW_H - ch) / 2;
             for (int i = 0; i < 4; ++i) {
-                UiRect r = { cx + 56 + (i % 2) * 272, cy + 210 + (i / 2) * 60, 256, 46 };
-                if (r.contains(x, y)) { g_hoverId = 200 + i; break; }
+                if (UiRect{ cx + 56 + (i % 2) * 272, cy + 214 + (i / 2) * 60, 256, 46 }.contains(x, y)) { g_hoverId = 200 + i; break; }
             }
         } else if (g_game.currentMode == MODE_SAVE_LOAD) {
-            int mw = 920, mh = 560, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
-            if (UiRect{ mx + 24, my + 20, 150, 36 }.contains(x, y)) g_hoverId = 200;
-            else if (UiRect{ mx + 184, my + 20, 150, 36 }.contains(x, y)) g_hoverId = 201;
-            else if (UiRect{ mx + 344, my + 20, 140, 36 }.contains(x, y)) g_hoverId = 202;
-            else if (UiRect{ mx + mw - 124, my + 20, 100, 36 }.contains(x, y)) g_hoverId = 203;
+            int mw = 920, mh = 564, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
+            if (UiRect{ mx + 26, my + 22, 146, 36 }.contains(x, y)) g_hoverId = 200;
+            else if (UiRect{ mx + 180, my + 22, 146, 36 }.contains(x, y)) g_hoverId = 201;
+            else if (UiRect{ mx + 334, my + 22, 134, 36 }.contains(x, y)) g_hoverId = 202;
+            else if (UiRect{ mx + mw - 128, my + 22, 102, 36 }.contains(x, y)) g_hoverId = 203;
             else {
                 for (int i = 0; i < 3; ++i) {
-                    if (UiRect{ mx + 24, my + 78 + i * 144, mw - 48, 128 }.contains(x, y)) { g_hoverId = 210 + i; break; }
+                    if (UiRect{ mx + 26, my + 84 + i * 142, mw - 52, 126 }.contains(x, y)) { g_hoverId = 210 + i; break; }
                 }
             }
         } else if (g_game.currentMode == MODE_COURT_RECORD) {
-            int mw = 960, mh = 580, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
-            if (UiRect{ mx + 24, my + 20, 180, 36 }.contains(x, y)) g_hoverId = 200;
-            else if (UiRect{ mx + 214, my + 20, 190, 36 }.contains(x, y)) g_hoverId = 201;
-            else if (UiRect{ mx + mw - 124, my + 20, 100, 36 }.contains(x, y)) g_hoverId = 202;
+            int mw = 960, mh = 584, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
+            if (UiRect{ mx + 26, my + 22, 166, 36 }.contains(x, y)) g_hoverId = 200;
+            else if (UiRect{ mx + 200, my + 22, 186, 36 }.contains(x, y)) g_hoverId = 201;
+            else if (UiRect{ mx + mw - 128, my + 22, 102, 36 }.contains(x, y)) g_hoverId = 202;
             else {
-                int listX = mx + 24, listY = my + 74, listW = 390, listH = mh - 124;
+                int listX = mx + 26, listY = my + 82, listW = 388, listH = mh - 134;
                 int visibleRows = (listH - 16) / 48;
                 for (int v = 0; v < visibleRows; ++v) {
                     if (UiRect{ listX + 8, listY + 8 + v * 48, listW - 24, 42 }.contains(x, y)) { g_hoverId = 300 + v; break; }
                 }
             }
         } else if (g_game.currentMode == MODE_MANOR_NAV) {
-            int mw = 920, mh = 590, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
-            if (UiRect{ mx + mw - 124, my + 20, 100, 36 }.contains(x, y)) g_hoverId = 205;
+            int mw = 940, mh = 594, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
+            if (UiRect{ mx + mw - 128, my + 22, 102, 36 }.contains(x, y)) g_hoverId = 205;
             else {
                 for (int i = 0; i < 5; ++i) {
-                    if (UiRect{ mx + 26, my + 80 + i * 94, mw - 52, 82 }.contains(x, y)) { g_hoverId = 200 + i; break; }
+                    if (UiRect{ mx + 26, my + 86 + i * 96, mw - 52, 84 }.contains(x, y)) { g_hoverId = 200 + i; break; }
                 }
             }
         } else if (g_game.currentMode == MODE_BACKLOG) {
-            int mw = 920, mh = 580, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
-            if (UiRect{ mx + mw - 124, my + 20, 100, 36 }.contains(x, y)) g_hoverId = 200;
+            int mw = 920, mh = 584, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
+            if (UiRect{ mx + mw - 128, my + 22, 102, 36 }.contains(x, y)) g_hoverId = 200;
         } else {
             TopHudButtons b = getTopHudButtons();
             if (g_game.isDetectivePart() && b.move.contains(x, y)) g_hoverId = 100;
@@ -2445,9 +2700,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             else if (b.save.contains(x, y)) g_hoverId = 103;
             else if (b.mute.contains(x, y)) g_hoverId = 104;
             else if (g_game.currentMode == MODE_AI_DEDUCTION && !g_game.isDeductionEvaluating) {
-                if (UiRect{ 908, 634, 148, 46 }.contains(x, y)) g_hoverId = 200;
-                else if (UiRect{ 1064, 634, 82, 46 }.contains(x, y)) g_hoverId = 201;
-                else if (UiRect{ 1154, 634, 64, 46 }.contains(x, y)) g_hoverId = 202;
+                if (UiRect{ 904, 632, 152, 46 }.contains(x, y)) g_hoverId = 200;
+                else if (UiRect{ 1064, 632, 82, 46 }.contains(x, y)) g_hoverId = 201;
+                else if (UiRect{ 1154, 632, 66, 46 }.contains(x, y)) g_hoverId = 202;
             } else if (g_game.isDetectivePart()) {
                 auto choices = buildCurrentChoices();
                 for (int i = 0; i < (int)choices.size(); ++i) {
@@ -2475,7 +2730,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
 
         if (g_game.currentMode == MODE_TITLE_SCREEN) {
             for (int i = 0; i < 4; ++i) {
-                if (UiRect{ 86, 354 + i * 62, 330, 48 }.contains(x, y)) {
+                if (UiRect{ 88, 354 + i * 62, 344, 48 }.contains(x, y)) {
                     if (i == 0) g_game.restartStory();
                     else if (i == 1 && g_game.hasAnySave()) g_game.openSaveLoadModal(false);
                     else if (i == 2) g_game.openCourtRecord();
@@ -2486,11 +2741,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
             return 0;
         }
-
         if (g_game.currentMode == MODE_DAY1_COMPLETE) {
-            int cw = 640, ch = 360, cx = (VIEW_W - cw) / 2, cy = (VIEW_H - ch) / 2;
+            int cw = 640, ch = 368, cx = (VIEW_W - cw) / 2, cy = (VIEW_H - ch) / 2;
             for (int i = 0; i < 4; ++i) {
-                if (UiRect{ cx + 56 + (i % 2) * 272, cy + 210 + (i / 2) * 60, 256, 46 }.contains(x, y)) {
+                if (UiRect{ cx + 56 + (i % 2) * 272, cy + 214 + (i / 2) * 60, 256, 46 }.contains(x, y)) {
                     if (i == 0) {
                         g_game.currentMode = MODE_TITLE_SCREEN;
                         g_audio.playBgm(L"assets/music/Before_the_City_Wakes.mp3");
@@ -2504,20 +2758,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
             return 0;
         }
-
         if (g_game.currentMode == MODE_SAVE_LOAD) {
-            int mw = 920, mh = 560, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
-            if (UiRect{ mx + 24, my + 20, 150, 36 }.contains(x, y)) { g_game.isSaveModeInModal = true; }
-            else if (UiRect{ mx + 184, my + 20, 150, 36 }.contains(x, y)) { g_game.isSaveModeInModal = false; }
-            else if (UiRect{ mx + 344, my + 20, 140, 36 }.contains(x, y)) {
+            int mw = 920, mh = 564, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
+            if (UiRect{ mx + 26, my + 22, 146, 36 }.contains(x, y)) g_game.isSaveModeInModal = true;
+            else if (UiRect{ mx + 180, my + 22, 146, 36 }.contains(x, y)) g_game.isSaveModeInModal = false;
+            else if (UiRect{ mx + 334, my + 22, 134, 36 }.contains(x, y)) {
                 g_game.currentMode = MODE_TITLE_SCREEN;
                 g_audio.playBgm(L"assets/music/Before_the_City_Wakes.mp3");
                 g_game.notifyBgCheck();
-            } else if (UiRect{ mx + mw - 124, my + 20, 100, 36 }.contains(x, y) || !UiRect{ mx, my, mw, mh }.contains(x, y)) {
+            } else if (UiRect{ mx + mw - 128, my + 22, 102, 36 }.contains(x, y) || !UiRect{ mx, my, mw, mh }.contains(x, y)) {
                 g_game.closeModal();
             } else {
                 for (int i = 0; i < 3; ++i) {
-                    if (UiRect{ mx + 24, my + 78 + i * 144, mw - 48, 128 }.contains(x, y)) {
+                    if (UiRect{ mx + 26, my + 84 + i * 142, mw - 52, 126 }.contains(x, y)) {
                         if (g_game.isSaveModeInModal) g_game.saveToSlot(i + 1);
                         else if (g_game.saveSlots[i].exists) g_game.loadFromSlot(i + 1);
                         break;
@@ -2527,17 +2780,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             InvalidateRect(hWnd, NULL, FALSE);
             return 0;
         }
-
         if (g_game.currentMode == MODE_COURT_RECORD) {
-            int mw = 960, mh = 580, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
-            if (UiRect{ mx + 24, my + 20, 180, 36 }.contains(x, y)) {
+            int mw = 960, mh = 584, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
+            if (UiRect{ mx + 26, my + 22, 166, 36 }.contains(x, y)) {
                 g_game.currentRecordTab = TAB_PROFILES; g_game.selectedRecordIndex = 0; g_game.recordScrollOffset = 0;
-            } else if (UiRect{ mx + 214, my + 20, 190, 36 }.contains(x, y)) {
+            } else if (UiRect{ mx + 200, my + 22, 186, 36 }.contains(x, y)) {
                 g_game.currentRecordTab = TAB_EVIDENCE; g_game.selectedRecordIndex = 0; g_game.recordScrollOffset = 0;
-            } else if (UiRect{ mx + mw - 124, my + 20, 100, 36 }.contains(x, y) || !UiRect{ mx, my, mw, mh }.contains(x, y)) {
+            } else if (UiRect{ mx + mw - 128, my + 22, 102, 36 }.contains(x, y) || !UiRect{ mx, my, mw, mh }.contains(x, y)) {
                 g_game.closeModal();
             } else {
-                int listX = mx + 24, listY = my + 74, listW = 390, listH = mh - 124;
+                int listX = mx + 26, listY = my + 82, listW = 388, listH = mh - 134;
                 int visibleRows = (listH - 16) / 48;
                 int itemCount = (g_game.currentRecordTab == TAB_PROFILES) ? (int)g_game.profiles.size() : (int)g_game.evidences.size();
                 for (int v = 0; v < visibleRows; ++v) {
@@ -2552,14 +2804,13 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             InvalidateRect(hWnd, NULL, FALSE);
             return 0;
         }
-
         if (g_game.currentMode == MODE_MANOR_NAV) {
-            int mw = 920, mh = 590, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
-            if (UiRect{ mx + mw - 124, my + 20, 100, 36 }.contains(x, y) || !UiRect{ mx, my, mw, mh }.contains(x, y)) {
+            int mw = 940, mh = 594, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
+            if (UiRect{ mx + mw - 128, my + 22, 102, 36 }.contains(x, y) || !UiRect{ mx, my, mw, mh }.contains(x, y)) {
                 g_game.closeModal();
             } else {
                 for (int i = 0; i < 5; ++i) {
-                    if (UiRect{ mx + 26, my + 80 + i * 94, mw - 52, 82 }.contains(x, y)) {
+                    if (UiRect{ mx + 26, my + 86 + i * 96, mw - 52, 84 }.contains(x, y)) {
                         g_game.moveToLocation(i);
                         break;
                     }
@@ -2568,17 +2819,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             InvalidateRect(hWnd, NULL, FALSE);
             return 0;
         }
-
         if (g_game.currentMode == MODE_BACKLOG) {
-            int mw = 920, mh = 580, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
-            if (UiRect{ mx + mw - 124, my + 20, 100, 36 }.contains(x, y) || !UiRect{ mx, my, mw, mh }.contains(x, y)) {
+            int mw = 920, mh = 584, mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
+            if (UiRect{ mx + mw - 128, my + 22, 102, 36 }.contains(x, y) || !UiRect{ mx, my, mw, mh }.contains(x, y)) {
                 g_game.closeModal();
             }
             InvalidateRect(hWnd, NULL, FALSE);
             return 0;
         }
 
-        // 상단 HUD 클릭
         TopHudButtons b = getTopHudButtons();
         if (g_game.isDetectivePart() && b.move.contains(x, y)) { g_game.openMoveModal(); InvalidateRect(hWnd, NULL, FALSE); return 0; }
         if (b.backlog.contains(x, y)) { g_game.openBacklog(); InvalidateRect(hWnd, NULL, FALSE); return 0; }
@@ -2588,15 +2837,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
 
         if (g_game.currentMode == MODE_AI_DEDUCTION) {
             if (!g_game.isDeductionEvaluating) {
-                if (UiRect{ 908, 634, 148, 46 }.contains(x, y)) triggerSubmitDeduction(hWnd);
-                else if (UiRect{ 1064, 634, 82, 46 }.contains(x, y)) g_game.triggerDeductionHint();
-                else if (UiRect{ 1154, 634, 64, 46 }.contains(x, y)) g_game.openCourtRecord();
+                if (UiRect{ 904, 632, 152, 46 }.contains(x, y)) triggerSubmitDeduction(hWnd);
+                else if (UiRect{ 1064, 632, 82, 46 }.contains(x, y)) g_game.triggerDeductionHint();
+                else if (UiRect{ 1154, 632, 66, 46 }.contains(x, y)) g_game.openCourtRecord();
                 else if (g_game.isTyping) g_game.finishTyping();
             }
             InvalidateRect(hWnd, NULL, FALSE);
             return 0;
         }
-
         if (g_game.isDetectivePart()) {
             auto choices = buildCurrentChoices();
             for (int i = 0; i < (int)choices.size(); ++i) {
@@ -2613,14 +2861,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
 
-        // 대화 진행 모드 (Opening / Active Sequence)
-        if (g_game.isTyping) {
-            g_game.finishTyping();
-        } else if (g_game.currentMode == MODE_OPENING_SCRIPT) {
-            g_game.advanceOpening();
-        } else if (g_game.currentMode == MODE_ACTIVE_SEQUENCE) {
-            g_game.advanceSequence();
-        }
+        if (g_game.isTyping) g_game.finishTyping();
+        else if (g_game.currentMode == MODE_OPENING_SCRIPT) g_game.advanceOpening();
+        else if (g_game.currentMode == MODE_ACTIVE_SEQUENCE) g_game.advanceSequence();
         InvalidateRect(hWnd, NULL, FALSE);
         return 0;
     }
@@ -2632,86 +2875,91 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         GetClientRect(hWnd, &rc);
         int width = rc.right - rc.left;
         int height = rc.bottom - rc.top;
-
-        HDC memDC = CreateCompatibleDC(hdc);
-        HBITMAP memBmp = CreateCompatibleBitmap(hdc, width, height);
-        HBITMAP oldBmp = (HBITMAP)SelectObject(memDC, memBmp);
-
-        Graphics g(memDC);
-        g.SetSmoothingMode(SmoothingModeAntiAlias);
-        g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-        g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
-        g.Clear(Color(255, 14, 12, 16));
-
-        if (g_game.currentMode == MODE_TITLE_SCREEN) {
-            renderTitleScreen(g);
-        } else if (g_game.currentMode == MODE_DAY1_COMPLETE) {
-            renderDay1CompleteScreen(g);
-        } else {
-            // 배경 + 부드러운 크로스페이드
-            g_game.notifyBgCheck();
-            Image* curBg = g_game.getBgImageByKey(g_game.lastDrawnBgKey);
-            if (g_game.bgFadeAlpha < 1.0f) {
-                Image* prevBg = g_game.getBgImageByKey(g_game.fadeFromBgKey);
-                drawImageCover(g, prevBg, 0, 0, VIEW_W, VIEW_H, 1.0f);
-                drawImageCover(g, curBg, 0, 0, VIEW_W, VIEW_H, g_game.bgFadeAlpha);
-            } else {
-                drawImageCover(g, curBg, 0, 0, VIEW_W, VIEW_H, 1.0f);
-            }
-
-            // 하단 텍스트 가독성을 위한 은은한 그라데이션 스크림
-            LinearGradientBrush botScrim(Point(0, VIEW_H - 270), Point(0, VIEW_H), Color(0, 8, 8, 12), Color(165, 8, 8, 12));
-            g.FillRectangle(&botScrim, 0, VIEW_H - 270, VIEW_W, 270);
-
-            // 캐릭터 포트레이트 (비활성 먼저, 활성 나중에 그려서 앞으로)
-            std::wstring leftName = getSpeakerNameOfChar(g_game.curLeftChar);
-            std::wstring rightName = getSpeakerNameOfChar(g_game.curRightChar);
-            bool leftActive = (g_game.curActiveChar == g_game.curLeftChar) && !leftName.empty();
-            bool rightActive = (g_game.curActiveChar == g_game.curRightChar) && !rightName.empty();
-
-            if (!leftActive && g_game.curLeftChar != CHAR_NONE) {
-                drawCharacterPortrait(g, g_game.curLeftChar, g_game.currentExpression, true, false);
-            }
-            if (!rightActive && g_game.curRightChar != CHAR_NONE) {
-                drawCharacterPortrait(g, g_game.curRightChar, g_game.currentExpression, false, false);
-            }
-            if (leftActive && g_game.curLeftChar != CHAR_NONE) {
-                drawCharacterPortrait(g, g_game.curLeftChar, g_game.currentExpression, true, true);
-            }
-            if (rightActive && g_game.curRightChar != CHAR_NONE) {
-                drawCharacterPortrait(g, g_game.curRightChar, g_game.currentExpression, false, true);
-            }
-
-            // 탐문/조사 선택지일 때 배경을 살짝 어둡게 눌러 선택지 가독성 확보
-            if (g_game.isDetectivePart()) {
-                SolidBrush choiceScrim(Color(92, 8, 8, 14));
-                g.FillRectangle(&choiceScrim, 0, 0, VIEW_W, 495);
-            }
-
-            renderTopHud(g);
-
-            if (g_game.currentMode == MODE_AI_DEDUCTION) {
-                renderDeductionUi(g);
-            } else {
-                if (g_game.isDetectivePart()) {
-                    renderChoicePanel(g);
-                }
-                renderDialogueBox(g, 44, 508, VIEW_W - 88, 188, !g_game.isDetectivePart());
-            }
-
-            // 오버레이 모달들
-            if (g_game.currentMode == MODE_SAVE_LOAD) renderSaveLoadModal(g);
-            else if (g_game.currentMode == MODE_COURT_RECORD) renderCourtRecordModal(g);
-            else if (g_game.currentMode == MODE_MANOR_NAV) renderManorNavModal(g);
-            else if (g_game.currentMode == MODE_BACKLOG) renderBacklogModal(g);
+        if (width <= 0 || height <= 0) {
+            EndPaint(hWnd, &ps);
+            break;
         }
 
-        renderToast(g);
+        // 32-bit GDI+ PARGB 오프스크린 버퍼 (알파 합성 시 흰 점/스페클 완전 방지)
+        {
+            Bitmap backBmp(width, height, PixelFormat32bppPARGB);
+            Graphics g(&backBmp);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+            g.SetCompositingMode(CompositingModeSourceOver);
+            g.SetCompositingQuality(CompositingQualityHighQuality);
+            g.Clear(Color(255, 14, 12, 16));
 
-        BitBlt(hdc, 0, 0, width, height, memDC, 0, 0, SRCCOPY);
-        SelectObject(memDC, oldBmp);
-        DeleteObject(memBmp);
-        DeleteDC(memDC);
+            InterMode effMode = g_game.getEffectiveMode();
+            if (effMode == MODE_TITLE_SCREEN && g_game.currentMode == MODE_TITLE_SCREEN) {
+                renderTitleScreen(g);
+            } else if (effMode == MODE_DAY1_COMPLETE && g_game.currentMode == MODE_DAY1_COMPLETE) {
+                renderDay1CompleteScreen(g);
+            } else {
+                // 배경 + 부드러운 크로스페이드
+                g_game.notifyBgCheck();
+                Image* curBg = g_game.getBgImageByKey(g_game.lastDrawnBgKey);
+                if (g_game.bgFadeAlpha < 1.0f) {
+                    Image* prevBg = g_game.getBgImageByKey(g_game.fadeFromBgKey);
+                    drawImageCover(g, prevBg, 0, 0, VIEW_W, VIEW_H, 1.0f);
+                    drawImageCover(g, curBg, 0, 0, VIEW_W, VIEW_H, g_game.bgFadeAlpha);
+                } else {
+                    drawImageCover(g, curBg, 0, 0, VIEW_W, VIEW_H, 1.0f);
+                }
+
+                // 하단 가독성 그라데이션 스크림
+                LinearGradientBrush botScrim(Point(0, VIEW_H - 290), Point(0, VIEW_H), Color(0, 8, 8, 12), Color(185, 8, 8, 12));
+                g.FillRectangle(&botScrim, 0, VIEW_H - 290, VIEW_W, 290);
+
+                // 캐릭터 포트레이트를 대화창 위쪽까지만 클립 (하단 여백 침범 방지)
+                int diagTop = (effMode == MODE_AI_DEDUCTION) ? 424 : 506;
+                bool tightChoices = g_game.isEffectiveDetectivePart();
+                {
+                    GraphicsState clipSt = g.Save();
+                    g.SetClip(Rect(0, 0, VIEW_W, diagTop + 14), CombineModeReplace);
+
+                    bool leftFirst = (g_game.rightFocus >= g_game.leftFocus);
+                    if (leftFirst) {
+                        drawCharacterPortrait(g, g_game.curLeftChar, g_game.currentExpression, true, g_game.leftFocus, tightChoices);
+                        drawCharacterPortrait(g, g_game.curRightChar, g_game.currentExpression, false, g_game.rightFocus, tightChoices);
+                    } else {
+                        drawCharacterPortrait(g, g_game.curRightChar, g_game.currentExpression, false, g_game.rightFocus, tightChoices);
+                        drawCharacterPortrait(g, g_game.curLeftChar, g_game.currentExpression, true, g_game.leftFocus, tightChoices);
+                    }
+                    g.Restore(clipSt);
+                }
+
+                if (tightChoices) {
+                    SolidBrush choiceScrim(Color(76, 8, 8, 14));
+                    g.FillRectangle(&choiceScrim, 0, 0, VIEW_W, diagTop + 6);
+                }
+
+                renderTopHud(g);
+
+                if (effMode == MODE_AI_DEDUCTION) {
+                    renderDeductionUi(g);
+                } else {
+                    if (g_game.isDetectivePart()) {
+                        renderChoicePanel(g);
+                    }
+                    renderDialogueBox(g, 44, 506, VIEW_W - 88, 190, !g_game.isDetectivePart());
+                }
+
+                // 오버레이 모달들
+                if (g_game.currentMode == MODE_SAVE_LOAD) renderSaveLoadModal(g);
+                else if (g_game.currentMode == MODE_COURT_RECORD) renderCourtRecordModal(g);
+                else if (g_game.currentMode == MODE_MANOR_NAV) renderManorNavModal(g);
+                else if (g_game.currentMode == MODE_BACKLOG) renderBacklogModal(g);
+            }
+
+            renderToast(g);
+
+            // 완성된 32bppPARGB 프레임을 hdc로 한 번에 전송
+            Graphics screen(hdc);
+            screen.SetCompositingMode(CompositingModeSourceCopy);
+            screen.DrawImage(&backBmp, 0, 0, width, height);
+        }
         EndPaint(hWnd, &ps);
         break;
     }
@@ -2775,6 +3023,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         return 0;
     }
 
+    enableDarkTitleBar(hWnd);
     ShowWindow(hWnd, nCmdShow);
     UpdateWindow(hWnd);
 
