@@ -14,6 +14,7 @@
 #include <unordered_map>
 
 #include "game_types.h"
+#include "localization.h"
 #include "audio_manager.h"
 #include "ai_engine.h"
 #include "storyline.h"
@@ -359,12 +360,78 @@ public:
     }
 
     void initDatabase() {
-        initStoryDatabase(profiles, evidences);
+        initStoryDatabase(profiles, evidences, g_lang);
     }
 
     void initOpeningScript() {
-        openingScript = getOpeningScript();
+        openingScript = getOpeningScript(g_lang);
         openingIndex = 0;
+    }
+
+    void setLanguage(GameLanguage newLang, HWND hWnd) {
+        if (g_lang == newLang) return;
+        g_lang = newLang;
+        saveLanguageSetting(newLang);
+
+        // 해금 상태 보존
+        std::vector<std::wstring> unlProf, unlEv;
+        for (const auto& p : profiles) if (p.unlocked) unlProf.push_back(p.id);
+        for (const auto& e : evidences) if (e.unlocked) unlEv.push_back(e.id);
+        initStoryDatabase(profiles, evidences, g_lang);
+        for (auto& p : profiles) {
+            for (const auto& id : unlProf) if (p.id == id) p.unlocked = true;
+        }
+        for (auto& e : evidences) {
+            for (const auto& id : unlEv) if (e.id == id) e.unlocked = true;
+        }
+
+        openingScript = getOpeningScript(g_lang);
+
+        // 현재 화면 대사를 새 언어로 즉시 갱신
+        InterMode eff = getEffectiveMode();
+        if (eff == MODE_OPENING_SCRIPT && openingIndex >= 0 && openingIndex < (int)openingScript.size()) {
+            const auto& line = openingScript[openingIndex];
+            currentSpeaker = line.speaker;
+            setDialogue(line.text, false);
+            finishTyping();
+        } else if (eff == MODE_AI_DEDUCTION && deductionStep < 3) {
+            currentSpeaker = L3(L"루시엔", L"Lucien", L"ルシエン");
+            setDialogue(getDeductionTopicPromptText(deductionStep, g_lang), false);
+            finishTyping();
+        } else if (eff == MODE_RECEPTION_MENU) {
+            currentSpeaker = L3(L"나레이션", L"Narration", L"ナレーション");
+            setDialogue(L3(
+                L"루시엔 씨는 제국 경찰에게서 받은 사건 파일을 유심히 읽고 있다.",
+                L"Lucien is carefully reading through the case files handed over by the Imperial Police.",
+                L"ルシエンは帝国警察から受け取った事件ファイルにじっと目を通している。"), false);
+            finishTyping();
+        } else if (eff == MODE_SERVANTS_MENU) {
+            currentSpeaker = L3(L"발레리아", L"Valeria", L"ヴァレリア");
+            setDialogue(L3(
+                L"어찌 됐든 궁금한 사항이 있다면 다른 하인들한테 묻지 말고 저에게 질문해 주십시오.",
+                L"In any case, if you have questions, ask me directly rather than the other servants.",
+                L"いずれにせよ、お聞きになりたいことがあるなら他の使用人ではなく直接私にお尋ねください。"), false);
+            finishTyping();
+        } else if (eff == MODE_STUDY_MENU) {
+            currentSpeaker = L3(L"나레이션", L"Narration", L"ナレーション");
+            setDialogue(getStudyExamineDialogue(examineTarget, g_lang), false);
+            finishTyping();
+        }
+
+        if (hWnd) {
+            SetWindowTextW(hWnd, L3(
+                L3(L"안락의자 탐정 루시엔 — Armchair Detective", L"Armchair Detective — Lucien's Casebook", L"安楽椅子探偵ルシエン — Armchair Detective"),
+                L"Armchair Detective — Lucien's Casebook",
+                L"安楽椅子探偵ルシエン — Armchair Detective"));
+        }
+        if (g_hwndDeductionEdit) {
+            SendMessageW(g_hwndDeductionEdit, EM_SETCUEBANNER, TRUE, (LPARAM)L3(
+                L"단서 간의 모순이나 이유를 문장으로 입력하고 Enter를 누르세요...",
+                L"Type your deduction explaining the contradiction or reason, then press Enter...",
+                L"手がかりの矛盾や理由を文章で入力し、Enterを押してください..."));
+        }
+        showNotice(L3(L"언어 변경", L"Language Changed", L"言語を変更しました"),
+                   L3(L"한국어", L"English", L"日本語"), true, 65);
     }
 
     void resetAllState() {
@@ -520,20 +587,20 @@ public:
 
     std::wstring getLocationDisplayName() const {
         InterMode m = getEffectiveMode();
-        if (m == MODE_TITLE_SCREEN) return L"타이틀 화면";
-        if (m == MODE_DAY1_COMPLETE) return L"1일차 수사 종료";
+        if (m == MODE_TITLE_SCREEN) return L3(L"타이틀 화면", L"Title Screen", L"タイトル画面");
+        if (m == MODE_DAY1_COMPLETE) return L3(L"1일차 수사 종료", L"Day 1 Complete", L"1日目捜査終了");
         if (m == MODE_OPENING_SCRIPT) {
-            if (openingIndex >= 54) return L"서비톤 저택 응접실 · 오전";
-            if (openingIndex >= 15) return L"서비톤 저택 서재 · 오전";
-            if (openingIndex >= 12) return L"서비톤 저택 정문 · 오전";
-            return L"실비우스 거리 탐정사무소";
+            if (openingIndex >= 54) return L3(L"서비톤 저택 응접실 · 오전", L"Drawing Room · Morning", L"サービトン邸 応接室・午前");
+            if (openingIndex >= 15) return L3(L"서비톤 저택 서재 · 오전", L"Lord Arthur's Study · Morning", L"サービトン邸 書斎・午前");
+            if (openingIndex >= 12) return L3(L"서비톤 저택 정문 · 오전", L"Surbiton Manor Gate · Morning", L"サービトン邸 正門・午前");
+            return L3(L"실비우스 거리 탐정사무소", L"Silvius Street Agency", L"シルヴィウス通り 探偵事務所");
         }
-        if (m == MODE_AI_DEDUCTION) return L"응접실 · 오후 5시 추리";
-        if (currentLocation == LOC_RECEPTION) return L"서비톤 저택 응접실 · 오후 1시";
-        if (currentLocation == LOC_STUDY) return L"서비톤 저택 서재 · 오후 1시";
-        if (currentLocation == LOC_GARDEN) return L"서비톤 저택 정원 · 오후 1시";
-        if (currentLocation == LOC_SERVANTS) return L"하인들의 침소 · 오후 1시";
-        return L"서비톤 백작 저택 · 오후 1시";
+        if (m == MODE_AI_DEDUCTION) return L3(L"응접실 · 오후 5시 추리", L"Drawing Room · 5:00 PM Deduction", L"応接室・午後5時 推理");
+        if (currentLocation == LOC_RECEPTION) return L3(L"서비톤 저택 응접실 · 오후 1시", L"Drawing Room · 1:00 PM", L"サービトン邸 応接室・午後1時");
+        if (currentLocation == LOC_STUDY) return L3(L"서비톤 저택 서재 · 오후 1시", L"Study · 1:00 PM", L"サービトン邸 書斎・午後1時");
+        if (currentLocation == LOC_GARDEN) return L3(L"서비톤 저택 정원 · 오후 1시", L"Garden · 1:00 PM", L"サービトン邸 庭園・午後1時");
+        if (currentLocation == LOC_SERVANTS) return L3(L"하인들의 침소 · 오후 1시", L"Servants' Quarters · 1:00 PM", L"使用人部屋・午後1時");
+        return L3(L"서비톤 백작 저택 · 오후 1시", L"Surbiton Manor · 1:00 PM", L"サービトン伯爵邸・午後1時");
     }
 
     void refreshAllSaveSlots() {
@@ -683,7 +750,8 @@ public:
         fout.close();
         refreshAllSaveSlots();
 
-        showNotice(L"저장 완료", L"슬롯 " + std::to_wstring(slotNum) + L"에 현재 진행 상황을 저장했습니다.", false);
+        showNotice(L3(L"저장 완료", L"Saved", L"保存完了"),
+                   std::wstring(L3(L"슬롯 ", L"Slot ", L"スロット ")) + std::to_wstring(slotNum) + L3(L"에 진행 상황을 저장했습니다.", L" saved successfully.", L"に進行状況を保存しました。"), false);
         g_audio.playEvidenceUnlock();
         return true;
     }
@@ -776,7 +844,8 @@ public:
         }
 
         notifyBgCheck();
-        showNotice(L"불러오기 완료", L"슬롯 " + std::to_wstring(slotNum) + L"의 기록을 불러왔습니다.", false);
+        showNotice(L3(L"불러오기 완료", L"Loaded", L"読込完了"),
+                   std::wstring(L3(L"슬롯 ", L"Slot ", L"スロット ")) + std::to_wstring(slotNum) + L3(L"의 기록을 불러왔습니다.", L" loaded successfully.", L"の記録を読み込みました。"), false);
         g_audio.playEvidenceUnlock();
         return true;
     }
@@ -844,9 +913,12 @@ public:
             curLeftChar = CHAR_LUCIEN;
             curRightChar = CHAR_PROTAGONIST;
             curActiveChar = CHAR_NONE;
-            currentSpeaker = L"나레이션";
+            currentSpeaker = L3(L"나레이션", L"Narration", L"ナレーション");
             currentExpression = EXPR_IDLE;
-            setDialogue(L"루시엔 씨는 제국 경찰에게서 받은 사건 파일을 유심히 읽고 있다.", false);
+            setDialogue(L3(
+                L"루시엔 씨는 제국 경찰에게서 받은 사건 파일을 유심히 읽고 있다.",
+                L"Lucien is carefully reading through the case files handed over by the Imperial Police.",
+                L"ルシエンは帝国警察から受け取った事件ファイルにじっと目を通している。"), false);
         } else if (locIndex == 1) {
             currentLocation = LOC_STUDY;
             currentMode = MODE_STUDY_MENU;
@@ -854,36 +926,40 @@ public:
             curLeftChar = CHAR_NONE;
             curRightChar = CHAR_NONE;
             curActiveChar = CHAR_NONE;
-            currentSpeaker = L"나레이션";
+            currentSpeaker = L3(L"나레이션", L"Narration", L"ナレーション");
             currentExpression = EXPR_IDLE;
-            setDialogue(L"서재에는 아무도 없다. 벽난로 위에는 아서 각하의 초상화가 걸려있다.", false);
+            setDialogue(getStudyExamineDialogue(-1, g_lang), false);
         } else if (locIndex == 2) {
             currentLocation = LOC_GARDEN;
             if (!visitedGarden) {
                 visitedGarden = true;
                 unlockedVictoriaTopic = true;
-                startSequence(getGardenSequence(), [this]() {
+                startSequence(getGardenSequence(g_lang), [this]() {
                     explicitBg = BG_AUTO;
                     currentLocation = LOC_RECEPTION;
                     currentMode = MODE_RECEPTION_MENU;
                     curLeftChar = CHAR_LUCIEN;
                     curRightChar = CHAR_PROTAGONIST;
                     curActiveChar = CHAR_NONE;
-                    currentSpeaker = L"나레이션";
+                    currentSpeaker = L3(L"나레이션", L"Narration", L"ナレーション");
                     currentExpression = EXPR_IDLE;
-                    setDialogue(L"응접실 '빅토리아 양에 대해서' 질문이 해금되었습니다.", false);
-                    showNotice(L"새 질문 해금", L"응접실 · 빅토리아 양에 대해서", true);
+                    setDialogue(L3(
+                        L"응접실 '빅토리아 양에 대해서' 질문이 해금되었습니다.",
+                        L"Unlocked Drawing Room topic: 'About Lady Victoria'.",
+                        L"応接室「ヴィクトリア嬢について」の質問が解放されました。"), false);
+                    showNotice(L3(L"새 질문 해금", L"Topic Unlocked", L"質問解放"),
+                               L3(L"응접실 · 빅토리아 양에 대해서", L"Drawing Room · Lady Victoria", L"応接室・ヴィクトリア嬢について"), true);
                     notifyBgCheck();
                 });
             } else {
                 curLeftChar = CHAR_PROTAGONIST;
                 curRightChar = CHAR_VICTORIA;
                 curActiveChar = CHAR_NONE;
-                currentSpeaker = L"나레이션";
+                currentSpeaker = L3(L"나레이션", L"Narration", L"ナレーション");
                 currentExpression = EXPR_IDLE;
                 currentMode = MODE_ACTIVE_SEQUENCE;
                 activeSequence = {
-                    { L"나레이션", getGardenRevisitText(), EXPR_IDLE, CHAR_PROTAGONIST, CHAR_VICTORIA, CHAR_NONE, L"", L"", false, BG_WINDOW_ZOOM }
+                    { L3(L"나레이션", L"Narration", L"ナレーション"), getGardenRevisitText(g_lang), EXPR_IDLE, CHAR_PROTAGONIST, CHAR_VICTORIA, CHAR_NONE, L"", L"", false, BG_WINDOW_ZOOM }
                 };
                 sequenceIndex = 0;
                 sequenceOnComplete = [this]() {
@@ -893,8 +969,11 @@ public:
                     curLeftChar = CHAR_LUCIEN;
                     curRightChar = CHAR_PROTAGONIST;
                     curActiveChar = CHAR_NONE;
-                    currentSpeaker = L"나레이션";
-                    setDialogue(L"루시엔 씨는 제국 경찰에게서 받은 사건 파일을 유심히 읽고 있다.", false);
+                    currentSpeaker = L3(L"나레이션", L"Narration", L"ナレーション");
+                    setDialogue(L3(
+                        L"루시엔 씨는 제국 경찰에게서 받은 사건 파일을 유심히 읽고 있다.",
+                        L"Lucien is carefully reading through the case files handed over by the Imperial Police.",
+                        L"ルシエンは帝国警察から受け取った事件ファイルにじっと目を通している。"), false);
                     notifyBgCheck();
                 };
                 applySequenceLine(0);
@@ -903,14 +982,17 @@ public:
             currentLocation = LOC_SERVANTS;
             if (!visitedServants) {
                 visitedServants = true;
-                startSequence(getServantsGreetingSequence(), [this]() {
+                startSequence(getServantsGreetingSequence(g_lang), [this]() {
                     explicitBg = BG_AUTO;
                     currentMode = MODE_SERVANTS_MENU;
                     curLeftChar = CHAR_PROTAGONIST;
                     curRightChar = CHAR_VALERIA;
                     curActiveChar = CHAR_VALERIA;
-                    currentSpeaker = L"발레리아";
-                    setDialogue(L"어찌 됐든 궁금한 사항이 있다면 다른 하인들한테 묻지 말고 저에게 질문해 주십시오.", false);
+                    currentSpeaker = L3(L"발레리아", L"Valeria", L"ヴァレリア");
+                    setDialogue(L3(
+                        L"어찌 됐든 궁금한 사항이 있다면 다른 하인들한테 묻지 말고 저에게 질문해 주십시오.",
+                        L"In any case, if you have questions, ask me directly rather than the other servants.",
+                        L"いずれにせよ、お聞きになりたいことがあるなら他の使用人ではなく直接私にお尋ねください。"), false);
                     notifyBgCheck();
                 });
             } else {
@@ -918,14 +1000,18 @@ public:
                 curLeftChar = CHAR_PROTAGONIST;
                 curRightChar = CHAR_VALERIA;
                 curActiveChar = CHAR_VALERIA;
-                currentSpeaker = L"발레리아";
+                currentSpeaker = L3(L"발레리아", L"Valeria", L"ヴァレリア");
                 currentExpression = EXPR_IDLE;
-                setDialogue(L"어찌 됐든 궁금한 사항이 있다면 다른 하인들한테 묻지 말고 저에게 질문해 주십시오.", false);
+                setDialogue(L3(
+                    L"어찌 됐든 궁금한 사항이 있다면 다른 하인들한테 묻지 말고 저에게 질문해 주십시오.",
+                    L"In any case, if you have questions, ask me directly rather than the other servants.",
+                    L"いずれにせよ、お聞きになりたいことがあるなら他の使用人ではなく直接私にお尋ねください。"), false);
             }
         } else if (locIndex == 4) {
             if (!discussedChamberlain) {
                 closeModal();
-                showNotice(L"잠긴 항목", L"하인들의 침소와 응접실 체임벌린 대화를 먼저 진행하세요.", false);
+                showNotice(L3(L"잠긴 항목", L"Locked", L"未解放"),
+                           L3(L"하인들의 침소와 응접실 체임벌린 대화를 먼저 진행하세요.", L"Talk to Valeria and discuss Chamberlain first.", L"使用人部屋と応接室のチェンバレン会話を先に進めてください。"), false);
                 return;
             }
             startAfternoonDeduction();
@@ -938,7 +1024,7 @@ public:
             for (auto& prof : profiles) {
                 if (prof.id == line.unlockProfileId && !prof.unlocked) {
                     prof.unlocked = true;
-                    showNotice(L"인물 등록", prof.name, true);
+                    showNotice(L3(L"인물 등록", L"Profile Added", L"人物登録"), prof.name, true);
                     g_audio.playEvidenceUnlock();
                     break;
                 }
@@ -948,7 +1034,7 @@ public:
             for (auto& ev : evidences) {
                 if (ev.id == line.unlockEvidenceId && !ev.unlocked) {
                     ev.unlocked = true;
-                    showNotice(L"수사 수첩 갱신", ev.title, false);
+                    showNotice(L3(L"수사 수첩 갱신", L"Casebook Updated", L"手帳更新"), ev.title, false);
                     g_audio.playEvidenceUnlock();
                     break;
                 }
@@ -1044,34 +1130,45 @@ public:
             curLeftChar = CHAR_LUCIEN;
             curRightChar = CHAR_PROTAGONIST;
             curActiveChar = CHAR_NONE;
-            currentSpeaker = L"나레이션";
+            currentSpeaker = L3(L"나레이션", L"Narration", L"ナレーション");
             currentExpression = EXPR_IDLE;
-            setDialogue(L"루시엔 씨는 제국 경찰에게서 받은 사건 파일을 유심히 읽고 있다.", false);
+            setDialogue(L3(
+                L"루시엔 씨는 제국 경찰에게서 받은 사건 파일을 유심히 읽고 있다.",
+                L"Lucien is carefully reading through the case files handed over by the Imperial Police.",
+                L"ルシエンは帝国警察から受け取った事件ファイルにじっと目を通している。"), false);
             notifyBgCheck();
         }
     }
 
     void triggerReceptionTopic(int index) {
         if (index == 2 && !unlockedVictoriaTopic) {
-            currentSpeaker = L"루시엔";
+            currentSpeaker = L3(L"루시엔", L"Lucien", L"ルシエン");
             curActiveChar = CHAR_LUCIEN;
             currentExpression = EXPR_THINKING;
-            setDialogue(L"정원에서 빅토리아 양을 먼저 만나보고 오게.", false);
-            showNotice(L"잠긴 질문", L"정원을 먼저 방문하세요.", false);
+            setDialogue(L3(
+                L"정원에서 빅토리아 양을 먼저 만나보고 오게.",
+                L"Go meet Lady Victoria in the garden first.",
+                L"まずは庭園でヴィクトリア嬢に会ってきてくれ。"), false);
+            showNotice(L3(L"잠긴 질문", L"Locked Topic", L"未解放の質問"),
+                       L3(L"정원을 먼저 방문하세요.", L"Visit the garden first.", L"先に庭園を訪れてください。"), false);
             return;
         }
         if (index == 4 && !unlockedChamberlainTopic) {
-            currentSpeaker = L"루시엔";
+            currentSpeaker = L3(L"루시엔", L"Lucien", L"ルシエン");
             curActiveChar = CHAR_LUCIEN;
             currentExpression = EXPR_THINKING;
-            setDialogue(L"하인들의 침소에서 발레리아 여사와 이야기를 나누고 오게.", false);
-            showNotice(L"잠긴 질문", L"하인들의 침소 '아서 각하에 대해서'를 확인하세요.", false);
+            setDialogue(L3(
+                L"하인들의 침소에서 발레리아 여사와 이야기를 나누고 오게.",
+                L"Speak with Madam Valeria in the servants' quarters first.",
+                L"使用人部屋でヴァレリア女史と話をしてきてくれ。"), false);
+            showNotice(L3(L"잠긴 질문", L"Locked Topic", L"未解放の質問"),
+                       L3(L"하인들의 침소 '아서 각하에 대해서'를 확인하세요.", L"Ask Valeria 'About Lord Arthur' first.", L"使用人部屋「アーサー閣下について」を先に確認してください。"), false);
             return;
         }
 
         topicDoneReception[index] = true;
         bool lost = false;
-        std::vector<ScriptLine> seq = getReceptionTopicSequence(index, lost);
+        std::vector<ScriptLine> seq = getReceptionTopicSequence(index, lost, g_lang);
         if (lost) {
             discussedChamberlain = true;
             hatchetLost = true;
@@ -1088,19 +1185,26 @@ public:
                 curLeftChar = CHAR_LUCIEN;
                 curRightChar = CHAR_PROTAGONIST;
                 curActiveChar = CHAR_NONE;
-                currentSpeaker = L"나레이션";
+                currentSpeaker = L3(L"나레이션", L"Narration", L"ナレーション");
                 currentExpression = EXPR_THINKING;
-                setDialogue(L"오후 5시 추리 세션이 해금되었습니다. 남은 단서를 더 조사하거나 [6] 오후 5시 AI 추리 시작을 선택하세요.", false);
-                showNotice(L"추리 해금", L"언제든 오후 5시 추리를 시작할 수 있습니다.", false);
+                setDialogue(L3(
+                    L"오후 5시 추리 세션이 해금되었습니다. 남은 단서를 더 조사하거나 [6] 오후 5시 AI 추리 시작을 선택하세요.",
+                    L"The 5:00 PM deduction is now unlocked. Gather more clues or pick [6] Start 5:00 PM Deduction.",
+                    L"午後5時の推理が解放されました。残りの手がかりを調べるか、[6] 午後5時の推理開始を選んでください。"), false);
+                showNotice(L3(L"추리 해금", L"Deduction Unlocked", L"推理解放"),
+                           L3(L"언제든 오후 5시 추리를 시작할 수 있습니다.", L"You can start the 5:00 PM deduction anytime.", L"いつでも午後5時の推理を始められます。"), false);
             } else {
                 currentLocation = LOC_RECEPTION;
                 currentMode = MODE_RECEPTION_MENU;
                 curLeftChar = CHAR_LUCIEN;
                 curRightChar = CHAR_PROTAGONIST;
                 curActiveChar = CHAR_NONE;
-                currentSpeaker = L"나레이션";
+                currentSpeaker = L3(L"나레이션", L"Narration", L"ナレーション");
                 currentExpression = EXPR_IDLE;
-                setDialogue(L"루시엔 씨는 제국 경찰에게서 받은 사건 파일을 유심히 읽고 있다.", false);
+                setDialogue(L3(
+                    L"루시엔 씨는 제국 경찰에게서 받은 사건 파일을 유심히 읽고 있다.",
+                    L"Lucien is carefully reading through the case files handed over by the Imperial Police.",
+                    L"ルシエンは帝国警察から受け取った事件ファイルにじっと目を通している。"), false);
             }
             notifyBgCheck();
         });
@@ -1109,7 +1213,7 @@ public:
     void triggerServantsTopic(int index) {
         topicDoneServants[index] = true;
         bool unlockChamberlain = false;
-        std::vector<ScriptLine> seq = getServantsTopicSequence(index, unlockChamberlain);
+        std::vector<ScriptLine> seq = getServantsTopicSequence(index, unlockChamberlain, g_lang);
         if (unlockChamberlain && !unlockedChamberlainTopic) {
             unlockedChamberlainTopic = true;
         }
@@ -1120,11 +1224,15 @@ public:
             curLeftChar = CHAR_PROTAGONIST;
             curRightChar = CHAR_VALERIA;
             curActiveChar = CHAR_VALERIA;
-            currentSpeaker = L"발레리아";
+            currentSpeaker = L3(L"발레리아", L"Valeria", L"ヴァレリア");
             currentExpression = EXPR_IDLE;
-            setDialogue(L"어찌 됐든 궁금한 사항이 있다면 다른 하인들한테 묻지 말고 저에게 질문해 주십시오.", false);
+            setDialogue(L3(
+                L"어찌 됐든 궁금한 사항이 있다면 다른 하인들한테 묻지 말고 저에게 질문해 주십시오.",
+                L"In any case, if you have questions, ask me directly rather than the other servants.",
+                L"いずれにせよ、お聞きになりたいことがあるなら他の使用人ではなく直接私にお尋ねください。"), false);
             if (unlockChamberlain) {
-                showNotice(L"새 질문 해금", L"응접실 · 앤드루 체임벌린에 대해서", true);
+                showNotice(L3(L"새 질문 해금", L"Topic Unlocked", L"質問解放"),
+                           L3(L"응접실 · 앤드루 체임벌린에 대해서", L"Drawing Room · Andrew Chamberlain", L"応接室・チェンバレンについて"), true);
             }
             notifyBgCheck();
         });
@@ -1133,10 +1241,10 @@ public:
     void triggerStudyExamine(int index) {
         examineTarget = index;
         studyExamined[index] = true;
-        currentSpeaker = L"나레이션";
+        currentSpeaker = L3(L"나레이션", L"Narration", L"ナレーション");
         curActiveChar = CHAR_NONE;
         currentExpression = EXPR_IDLE;
-        setDialogue(getStudyExamineDialogue(index), true);
+        setDialogue(getStudyExamineDialogue(index, g_lang), true);
         notifyBgCheck();
     }
 
@@ -1144,7 +1252,7 @@ public:
         warmupAiModel();
         currentLocation = LOC_RECEPTION;
         explicitBg = BG_STUDY;
-        startSequence(getAfternoonDeductionIntroSequence(), [this]() {
+        startSequence(getAfternoonDeductionIntroSequence(g_lang), [this]() {
             enterDeductionStep(deductionStep);
         });
         notifyBgCheck();
@@ -1153,7 +1261,7 @@ public:
     void enterDeductionStep(int step) {
         deductionStep = step;
         if (step >= 3) {
-            startSequence(getDay1EpilogueSequence(), [this]() {
+            startSequence(getDay1EpilogueSequence(g_lang), [this]() {
                 currentMode = MODE_DAY1_COMPLETE;
                 explicitBg = BG_MANSION_GATE;
                 notifyBgCheck();
@@ -1161,7 +1269,7 @@ public:
             return;
         }
 
-        auto leadIn = getDeductionTopicLeadInSequence(step);
+        auto leadIn = getDeductionTopicLeadInSequence(step, g_lang);
         if (!leadIn.empty()) {
             startSequence(leadIn, [this]() {
                 currentMode = MODE_AI_DEDUCTION;
@@ -1175,12 +1283,12 @@ public:
 
     void applyDeductionTopicPrompt() {
         explicitBg = BG_STUDY;
-        currentSpeaker = L"루시엔";
+        currentSpeaker = L3(L"루시엔", L"Lucien", L"ルシエン");
         curLeftChar = CHAR_LUCIEN;
         curRightChar = CHAR_PROTAGONIST;
         curActiveChar = CHAR_LUCIEN;
         currentExpression = EXPR_THINKING;
-        setDialogue(getDeductionTopicPromptText(deductionStep), true);
+        setDialogue(getDeductionTopicPromptText(deductionStep, g_lang), true);
         updateDeductionEditVisibility();
         notifyBgCheck();
     }
@@ -1188,44 +1296,47 @@ public:
     void triggerDeductionHint() {
         if (deductionStep >= 3) return;
         deductionHintGiven[deductionStep] = true;
-        currentSpeaker = L"루시엔";
+        currentSpeaker = L3(L"루시엔", L"Lucien", L"ルシエン");
         curActiveChar = CHAR_LUCIEN;
         currentExpression = EXPR_THINKING;
-        setDialogue(getDeductionHintText(deductionStep), true);
+        setDialogue(getDeductionHintText(deductionStep, g_lang), true);
     }
 
     void onDeductionPassed(const std::wstring& aiFeedback) {
         deductionCleared[deductionStep] = true;
         g_audio.playObjection();
         int nextStep = deductionStep + 1;
-        startSequence(getDeductionPassSequence(deductionStep, aiFeedback), [this, nextStep]() {
+        startSequence(getDeductionPassSequence(deductionStep, aiFeedback, g_lang), [this, nextStep]() {
             enterDeductionStep(nextStep);
         });
     }
 
     void onDeductionFailed(const std::wstring& aiFeedback) {
-        currentSpeaker = L"루시엔";
+        currentSpeaker = L3(L"루시엔", L"Lucien", L"ルシエン");
         curActiveChar = CHAR_LUCIEN;
         currentExpression = EXPR_THINKING;
-        setDialogue(getDeductionFailDialogue(deductionStep, aiFeedback), true);
+        setDialogue(getDeductionFailDialogue(deductionStep, aiFeedback, g_lang), true);
     }
 
     void startAsyncDeductionEvaluation(HWND hWnd, const std::wstring& userInput) {
         if (isDeductionEvaluating) return;
         isDeductionEvaluating = true;
         deductionThinkTick = 0;
-        currentSpeaker = L"루시엔";
+        currentSpeaker = L3(L"루시엔", L"Lucien", L"ルシエン");
         curActiveChar = CHAR_LUCIEN;
         currentExpression = EXPR_THINKING;
         {
             std::lock_guard<std::mutex> lock(dialogueMutex);
-            fullDialogueText = L"음... 자네의 가설을 꼼꼼히 따져보겠네. 잠시만 기다리게.";
+            fullDialogueText = L3(
+                L"음... 자네의 가설을 꼼꼼히 따져보겠네. 잠시만 기다리게.",
+                L"Hmm... let me examine your theory carefully. Give me a moment.",
+                L"ふむ……君の仮説をじっくり検討させてもらおう。少し待っていてくれ。");
             displayedDialogueText = fullDialogueText;
             isTyping = false;
         }
         if (g_hwndDeductionEdit) ShowWindow(g_hwndDeductionEdit, SW_HIDE);
         InvalidateRect(hWnd, NULL, FALSE);
-        evaluateDeductionAsync(hWnd, deductionStep, userInput);
+        evaluateDeductionAsync(hWnd, deductionStep, userInput, g_lang);
     }
 
     void restartStory() {
@@ -1579,17 +1690,17 @@ void drawCloseButton(Graphics& g, const UiRect& r, bool hovered, Gdiplus::Font& 
     Color bdrT = hovered ? Color(255, 242, 148, 152) : Color(190, 196, 98, 104);
     fillRoundRectGrad(g, r.x, r.y, r.w, r.h, 7, topC, botC);
     drawRoundRectBrassBorder(g, r.x, r.y, r.w, r.h, 7, bdrT, Color(150, 128, 54, 58), hovered ? 1.4f : 1.0f);
-    drawTextCentered(g, L"닫기  Esc", font, RectF((REAL)r.x, (REAL)r.y, (REAL)r.w, (REAL)r.h), Color(255, 250, 236, 234));
+    drawTextCentered(g, L3(L"닫기  Esc", L"Close  Esc", L"閉じる  Esc"), font, RectF((REAL)r.x, (REAL)r.y, (REAL)r.w, (REAL)r.h), Color(255, 250, 236, 234));
 }
 
 Color getSpeakerAccent(const std::wstring& speaker) {
-    if (speaker == L"루시엔") return Color(255, 222, 182, 78);
-    if (speaker == L"나") return Color(255, 96, 148, 212);
-    if (speaker == L"켈러 경감") return Color(255, 214, 128, 66);
-    if (speaker == L"발레리아") return Color(255, 178, 108, 192);
-    if (speaker == L"빅토리아") return Color(255, 224, 118, 148);
-    if (speaker == L"윌리엄") return Color(255, 82, 178, 140);
-    if (speaker == L"신문 기사" || speaker == L"메모 추가") return Color(255, 214, 96, 86);
+    if (speaker == L"루시엔" || speaker == L"Lucien" || speaker == L"ルシエン") return Color(255, 222, 182, 78);
+    if (speaker == L"나" || speaker == L"Me" || speaker == L"僕") return Color(255, 96, 148, 212);
+    if (speaker == L"켈러 경감" || speaker == L"Inspector Keller" || speaker == L"ケラー警部") return Color(255, 214, 128, 66);
+    if (speaker == L"발레리아" || speaker == L"Valeria" || speaker == L"ヴァレリア") return Color(255, 178, 108, 192);
+    if (speaker == L"빅토리아" || speaker == L"Victoria" || speaker == L"ヴィクトリア") return Color(255, 224, 118, 148);
+    if (speaker == L"윌리엄" || speaker == L"William" || speaker == L"ウィリアム") return Color(255, 82, 178, 140);
+    if (isSystemSpeaker(speaker)) return Color(255, 214, 96, 86);
     return Color(255, 168, 160, 148);
 }
 
@@ -1650,21 +1761,29 @@ void drawCharacterPortrait(Graphics& g, CharacterId id, YakumoExpression expr, b
 // Dynamic Layout Calculations
 // ============================================================================
 struct TopHudButtons {
-    UiRect bar, move, backlog, record, save, mute;
+    UiRect bar, move, backlog, record, save, mute, lang;
 };
 
 TopHudButtons getTopHudButtons() {
     TopHudButtons b;
     int h = 32, y = 9;
-    int curX = VIEW_W - 24;
-    b.mute    = { curX - 88,  y, 88,  h }; curX = b.mute.x - 2;
-    b.save    = { curX - 88,  y, 88,  h }; curX = b.save.x - 2;
-    b.record  = { curX - 96,  y, 96,  h }; curX = b.record.x - 2;
-    b.backlog = { curX - 78,  y, 78,  h }; curX = b.backlog.x - 2;
-    b.move    = { curX - 110, y, 110, h };
+    int curX = VIEW_W - 22;
+    b.lang    = { curX - 48,  y, 48,  h }; curX = b.lang.x - 2;
+    b.mute    = { curX - 82,  y, 82,  h }; curX = b.mute.x - 2;
+    b.save    = { curX - 76,  y, 76,  h }; curX = b.save.x - 2;
+    b.record  = { curX - 102, y, 102, h }; curX = b.record.x - 2;
+    b.backlog = { curX - 72,  y, 72,  h }; curX = b.backlog.x - 2;
+    b.move    = { curX - 106, y, 106, h };
     int leftEdge = g_game.isDetectivePart() ? b.move.x : b.backlog.x;
-    b.bar = { leftEdge - 6, y - 2, (b.mute.x + b.mute.w + 6) - (leftEdge - 6), h + 4 };
+    b.bar = { leftEdge - 6, y - 2, (b.lang.x + b.lang.w + 6) - (leftEdge - 6), h + 4 };
     return b;
+}
+
+UiRect getTitleLangRect(int idx) {
+    int w = 86, h = 32, gap = 4;
+    int totalW = w * 3 + gap * 2;
+    int startX = VIEW_W - 28 - totalW;
+    return { startX + idx * (w + gap), 24, w, h };
 }
 
 struct ChoiceEntry {
@@ -1682,36 +1801,41 @@ struct ChoiceEntry {
 
 std::vector<ChoiceEntry> buildCurrentChoices() {
     std::vector<ChoiceEntry> list;
+    const wchar_t* lblDone = L3(L"✓ 완료", L"✓ Done", L"✓ 完了");
+    const wchar_t* lblChk  = L3(L"✓ 확인", L"✓ Done", L"✓ 確認");
+    const wchar_t* lblLock = L3(L"잠김", L"Locked", L"未解放");
+    const wchar_t* lblNav  = L3(L"다른 장소로 이동", L"Move to Another Location", L"別の場所へ移動");
+
     if (g_game.currentMode == MODE_RECEPTION_MENU) {
-        list.push_back({ L"1", L"서류의 내용은 어떤가요?", g_game.topicDoneReception[0] ? L"✓ 완료" : L"", L"", Theme::Emerald(), g_game.topicDoneReception[0], false, false, false, 0 });
-        list.push_back({ L"2", L"켈러 경감과 아는 사이신가요?", g_game.topicDoneReception[1] ? L"✓ 완료" : L"", L"", Theme::Emerald(), g_game.topicDoneReception[1], false, false, false, 1 });
-        list.push_back({ L"3", L"빅토리아 양에 대해서",
-            !g_game.unlockedVictoriaTopic ? L"잠김" : (g_game.topicDoneReception[2] ? L"✓ 완료" : L"NEW"),
-            !g_game.unlockedVictoriaTopic ? L"정원 방문 필요" : L"",
+        list.push_back({ L"1", L3(L"서류의 내용은 어떤가요?", L"What's in the case files?", L"書類の内容はどうですか？"), g_game.topicDoneReception[0] ? lblDone : L"", L"", Theme::Emerald(), g_game.topicDoneReception[0], false, false, false, 0 });
+        list.push_back({ L"2", L3(L"켈러 경감과 아는 사이신가요?", L"Do you know Inspector Keller?", L"ケラー警部とお知り合いですか？"), g_game.topicDoneReception[1] ? lblDone : L"", L"", Theme::Emerald(), g_game.topicDoneReception[1], false, false, false, 1 });
+        list.push_back({ L"3", L3(L"빅토리아 양에 대해서", L"About Lady Victoria", L"ヴィクトリア嬢について"),
+            !g_game.unlockedVictoriaTopic ? lblLock : (g_game.topicDoneReception[2] ? lblDone : L"NEW"),
+            !g_game.unlockedVictoriaTopic ? L3(L"정원 방문 필요", L"Visit the Garden first", L"先に庭園を訪問") : L"",
             !g_game.unlockedVictoriaTopic ? Theme::Muted() : (g_game.topicDoneReception[2] ? Theme::Emerald() : Theme::Amber()),
             g_game.topicDoneReception[2], !g_game.unlockedVictoriaTopic, false, false, 2 });
-        list.push_back({ L"4", L"베네딕트 씨에 대해서", g_game.topicDoneReception[3] ? L"✓ 완료" : L"", L"", Theme::Emerald(), g_game.topicDoneReception[3], false, false, false, 3 });
-        list.push_back({ L"5", L"앤드루 체임벌린에 대해서",
-            !g_game.unlockedChamberlainTopic ? L"잠김" : (g_game.topicDoneReception[4] ? L"✓ 완료" : L"NEW"),
-            !g_game.unlockedChamberlainTopic ? L"하인 침소 탐문 필요" : L"",
+        list.push_back({ L"4", L3(L"베네딕트 씨에 대해서", L"About Mr. Benedict", L"ベネディクト氏について"), g_game.topicDoneReception[3] ? lblDone : L"", L"", Theme::Emerald(), g_game.topicDoneReception[3], false, false, false, 3 });
+        list.push_back({ L"5", L3(L"앤드루 체임벌린에 대해서", L"About Andrew Chamberlain", L"アンドリュー・チェンバレンについて"),
+            !g_game.unlockedChamberlainTopic ? lblLock : (g_game.topicDoneReception[4] ? lblDone : L"NEW"),
+            !g_game.unlockedChamberlainTopic ? L3(L"하인 침소 탐문 필요", L"Ask Valeria in Quarters first", L"先に使用人部屋で聴取") : L"",
             !g_game.unlockedChamberlainTopic ? Theme::Muted() : (g_game.topicDoneReception[4] ? Theme::Emerald() : Theme::Amber()),
             g_game.topicDoneReception[4], !g_game.unlockedChamberlainTopic, false, false, 4 });
         if (g_game.discussedChamberlain && g_game.deductionStep < 3) {
-            list.push_back({ L"6", L"오후 5시 AI 추리 시작", L"추리", L"", Theme::BrassLight(), false, false, true, false, 10 });
+            list.push_back({ L"6", L3(L"오후 5시 AI 추리 시작", L"Start 5:00 PM Deduction", L"午後5時のAI推理を始める"), L3(L"추리", L"Go", L"推理"), L"", Theme::BrassLight(), false, false, true, false, 10 });
         }
-        list.push_back({ L"M", L"다른 장소로 이동", L"", L"", Theme::BrassMid(), false, false, false, true, 99 });
+        list.push_back({ L"M", lblNav, L"", L"", Theme::BrassMid(), false, false, false, true, 99 });
     } else if (g_game.currentMode == MODE_SERVANTS_MENU) {
-        list.push_back({ L"1", L"오늘 사건에 대해서", g_game.topicDoneServants[0] ? L"✓ 완료" : L"", L"", Theme::Emerald(), g_game.topicDoneServants[0], false, false, false, 0 });
-        list.push_back({ L"2", L"경찰을 믿지 않는 이유", g_game.topicDoneServants[1] ? L"✓ 완료" : L"", L"", Theme::Emerald(), g_game.topicDoneServants[1], false, false, false, 1 });
-        list.push_back({ L"3", L"사건 신고의 경위", g_game.topicDoneServants[2] ? L"✓ 완료" : L"", L"", Theme::Emerald(), g_game.topicDoneServants[2], false, false, false, 2 });
-        list.push_back({ L"4", L"아서 각하에 대해서", g_game.topicDoneServants[3] ? L"✓ 완료" : L"", L"", Theme::Emerald(), g_game.topicDoneServants[3], false, false, false, 3 });
-        list.push_back({ L"M", L"다른 장소로 이동", L"", L"", Theme::BrassMid(), false, false, false, true, 99 });
+        list.push_back({ L"1", L3(L"오늘 사건에 대해서", L"About today's incident", L"今日の事件について"), g_game.topicDoneServants[0] ? lblDone : L"", L"", Theme::Emerald(), g_game.topicDoneServants[0], false, false, false, 0 });
+        list.push_back({ L"2", L3(L"경찰을 믿지 않는 이유", L"Why distrust the police?", L"警察を信用しない理由"), g_game.topicDoneServants[1] ? lblDone : L"", L"", Theme::Emerald(), g_game.topicDoneServants[1], false, false, false, 1 });
+        list.push_back({ L"3", L3(L"사건 신고의 경위", L"How the crime was reported", L"事件通報の経緯"), g_game.topicDoneServants[2] ? lblDone : L"", L"", Theme::Emerald(), g_game.topicDoneServants[2], false, false, false, 2 });
+        list.push_back({ L"4", L3(L"아서 각하에 대해서", L"About Lord Arthur", L"アーサー閣下について"), g_game.topicDoneServants[3] ? lblDone : L"", L"", Theme::Emerald(), g_game.topicDoneServants[3], false, false, false, 3 });
+        list.push_back({ L"M", lblNav, L"", L"", Theme::BrassMid(), false, false, false, true, 99 });
     } else if (g_game.currentMode == MODE_STUDY_MENU) {
-        list.push_back({ L"1", L"아서 각하의 초상화 조사", g_game.studyExamined[0] ? L"✓ 확인" : L"", L"", Theme::Emerald(), g_game.studyExamined[0], false, false, false, 0 });
-        list.push_back({ L"2", L"마스킹 테이프 조사", g_game.studyExamined[1] ? L"✓ 확인" : L"", L"", Theme::Emerald(), g_game.studyExamined[1], false, false, false, 1 });
-        list.push_back({ L"3", L"서재 출입문 조사", g_game.studyExamined[2] ? L"✓ 확인" : L"", L"", Theme::Emerald(), g_game.studyExamined[2], false, false, false, 2 });
-        list.push_back({ L"4", L"대형 창문 조사", g_game.studyExamined[3] ? L"✓ 확인" : L"", L"", Theme::Emerald(), g_game.studyExamined[3], false, false, false, 3 });
-        list.push_back({ L"M", L"다른 장소로 이동", L"", L"", Theme::BrassMid(), false, false, false, true, 99 });
+        list.push_back({ L"1", L3(L"아서 각하의 초상화 조사", L"Examine Lord Arthur's portrait", L"アーサー閣下の肖像画を調べる"), g_game.studyExamined[0] ? lblChk : L"", L"", Theme::Emerald(), g_game.studyExamined[0], false, false, false, 0 });
+        list.push_back({ L"2", L3(L"마스킹 테이프 조사", L"Examine the masking tape", L"マスキングテープを調べる"), g_game.studyExamined[1] ? lblChk : L"", L"", Theme::Emerald(), g_game.studyExamined[1], false, false, false, 1 });
+        list.push_back({ L"3", L3(L"서재 출입문 조사", L"Examine the study door", L"書斎の扉を調べる"), g_game.studyExamined[2] ? lblChk : L"", L"", Theme::Emerald(), g_game.studyExamined[2], false, false, false, 2 });
+        list.push_back({ L"4", L3(L"대형 창문 조사", L"Examine the large window", L"大きな窓を調べる"), g_game.studyExamined[3] ? lblChk : L"", L"", Theme::Emerald(), g_game.studyExamined[3], false, false, false, 3 });
+        list.push_back({ L"M", lblNav, L"", L"", Theme::BrassMid(), false, false, false, true, 99 });
     }
     return list;
 }
@@ -1752,7 +1876,7 @@ void triggerSubmitDeduction(HWND hWnd) {
     while (!inputStr.empty() && (inputStr.back() == L' ' || inputStr.back() == L'\t' || inputStr.back() == L'\r' || inputStr.back() == L'\n')) inputStr.pop_back();
 
     if (inputStr.empty()) {
-        g_game.showNotice(L"추리 미입력", L"입력란에 추리 내용을 작성한 뒤 제출하세요.", false, 120);
+        g_game.showNotice(L3(L"추리 미입력", L"Empty Input", L"未入力"), L3(L"입력란에 추리 내용을 작성한 뒤 제출하세요.", L"Type your deduction before submitting.", L"推理の内容を入力してから提出してください。"), false, 70);
         InvalidateRect(hWnd, NULL, FALSE);
         return;
     }
@@ -1797,9 +1921,9 @@ void renderTitleScreen(Graphics& g) {
     // 타이틀 로고 락업
     Gdiplus::Font fEyebrow(L"Georgia", 12, FontStyleBold, UnitPixel);
     Gdiplus::Font fTitleEn(L"Georgia", 50, FontStyleBold, UnitPixel);
-    Gdiplus::Font fTitleKr(L"바탕", 28, FontStyleBold, UnitPixel);
-    Gdiplus::Font fEp(L"맑은 고딕", 14, FontStyleBold, UnitPixel);
-    Gdiplus::Font fBtn(L"맑은 고딕", 15, FontStyleBold, UnitPixel);
+    Gdiplus::Font fTitleKr(getSerifFontName(), 28, FontStyleBold, UnitPixel);
+    Gdiplus::Font fEp(getSansFontName(), 14, FontStyleBold, UnitPixel);
+    Gdiplus::Font fBtn(getSansFontName(), 15, FontStyleBold, UnitPixel);
     Gdiplus::Font fKey(L"Georgia", 12, FontStyleBold, UnitPixel);
     Gdiplus::Font fCopy(L"Georgia", 11, FontStyleRegular, UnitPixel);
 
@@ -1813,22 +1937,22 @@ void renderTitleScreen(Graphics& g) {
     }
 
     // 한글 타이틀
-    drawTextPt(g, L"안락의자 탐정 루시엔", fTitleKr, 90, 208, Theme::Parchment());
+    drawTextPt(g, L3(L"안락의자 탐정 루시엔", L"Lucien's Casebook", L"安楽椅子探偵ルシエン"), fTitleKr, 90, 208, Theme::Parchment());
 
     drawOrnamentalRule(g, 88, 496, 258, Color(165, 206, 170, 82), Theme::BrassLight());
 
     // 에피소드 배지
     fillRoundRect(g, 88, 274, 344, 32, 6, Color(180, 28, 20, 24));
     drawRoundRectBorder(g, 88, 274, 344, 32, 6, Color(130, 206, 170, 82), 1.0f);
-    drawTextCentered(g, L"제1화  ·  서비톤 백작 저택 밀실 살인사건", fEp, RectF(88, 274, 344, 32), Color(240, 232, 204, 134));
+    drawTextCentered(g, L3(L"제1화  ·  서비톤 백작 저택 밀실 살인사건", L"Ep. 1 · Murder at Surbiton Manor", L"第1話・サービトン伯爵邸 密室殺人事件"), fEp, RectF(88, 274, 344, 32), Color(240, 232, 204, 134));
 
     // 메뉴 버튼 4개 (좌측 액센트 바 + 우측 단축키)
     bool hasSave = g_game.hasAnySave();
     const wchar_t* labels[4] = {
-        L"처음부터 시작",
-        hasSave ? L"이어하기 (불러오기)" : L"이어하기 (기록 없음)",
-        L"수사 수첩 보기",
-        L"게임 종료"
+        L3(L"처음부터 시작", L"New Game", L"はじめから"),
+        hasSave ? L3(L"이어하기 (불러오기)", L"Continue (Load)", L"つづきから") : L3(L"이어하기 (기록 없음)", L"Continue (No Save)", L"つづきから (なし)"),
+        L3(L"수사 수첩 보기", L"Casebook", L"捜査手帳"),
+        L3(L"게임 종료", L"Quit", L"終了")
     };
     const wchar_t* keys[4] = { L"1", L"2", L"3", L"4" };
 
@@ -1859,6 +1983,26 @@ void renderTitleScreen(Graphics& g) {
         drawTextCentered(g, keys[i], fKey, RectF((REAL)(r.x + r.w - 40), (REAL)r.y, 28, (REAL)r.h), dim ? Color(90, 130, 122, 116) : Color(175, 208, 178, 116));
     }
 
+    // 우상단 언어 선택기 (한국어 | English | 日本語)
+    {
+        Gdiplus::Font fLang(L"Segoe UI", 12, FontStyleBold, UnitPixel);
+        const wchar_t* langLabels[3] = { L"한국어", L"English", L"日本語" };
+        for (int li = 0; li < 3; ++li) {
+            UiRect lr = getTitleLangRect(li);
+            bool active = ((int)g_lang == li);
+            bool hov = (g_hoverId == 220 + li);
+            fillRoundRectGrad(g, lr.x, lr.y, lr.w, lr.h, 6,
+                active ? Color(245, 92, 62, 30) : (hov ? Color(220, 52, 42, 54) : Color(185, 20, 17, 24)),
+                active ? Color(245, 58, 38, 20) : Color(185, 14, 12, 18));
+            drawRoundRectBorder(g, lr.x, lr.y, lr.w, lr.h, 6,
+                active ? Theme::BrassLight() : (hov ? Color(220, 224, 188, 102) : Color(110, 172, 142, 74)),
+                active ? 1.4f : 1.0f);
+            Gdiplus::Font fL(li == 0 ? L"맑은 고딕" : (li == 2 ? L"Yu Gothic UI" : L"Segoe UI"), 12, FontStyleBold, UnitPixel);
+            drawTextCentered(g, langLabels[li], fL, RectF((REAL)lr.x, (REAL)lr.y, (REAL)lr.w, (REAL)lr.h),
+                active ? Color(255, 255, 246, 220) : Color(215, 212, 202, 186));
+        }
+    }
+
     drawTextPt(g, L"2129 Lonidia  ·  Lucien Detective Agency", fCopy, 88, 668, Color(165, 178, 162, 140));
 }
 
@@ -1870,7 +2014,7 @@ void renderTopHud(Graphics& g) {
     g.DrawLine(&hair, 0, 50, VIEW_W, 50);
 
     // 좌측 장소 배지 (작은 등불 도트)
-    Gdiplus::Font fLoc(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
+    Gdiplus::Font fLoc(getSansFontName(), 13, FontStyleBold, UnitPixel);
     std::wstring locText = g_game.getLocationDisplayName();
     RectF measured;
     g.MeasureString(locText.c_str(), -1, &fLoc, PointF(0, 0), &measured);
@@ -1885,16 +2029,16 @@ void renderTopHud(Graphics& g) {
     if (g_game.isEffectiveDetectivePart()) {
         int collected = g_game.countCollectedClues();
         int px = 22 + pillW + 10;
-        int pw = 148;
+        int pw = (g_lang == LANG_EN) ? 158 : 148;
         fillRoundRect(g, px, 9, pw, 32, 6, Color(190, 18, 22, 22));
         drawRoundRectBorder(g, px, 9, pw, 32, 6, Color(115, 92, 186, 134), 1.0f);
-        Gdiplus::Font fSm(L"맑은 고딕", 12, FontStyleBold, UnitPixel);
-        drawTextPt(g, L"단서", fSm, (REAL)(px + 12), 16.0f, Color(235, 162, 226, 184));
+        Gdiplus::Font fSm(getSansFontName(), 12, FontStyleBold, UnitPixel);
+        drawTextPt(g, L3(L"단서", L"Clues", L"手掛"), fSm, (REAL)(px + 12), 16.0f, Color(235, 162, 226, 184));
         for (int i = 0; i < 6; ++i) {
             SolidBrush pb(i < collected ? Theme::Emerald() : Color(80, 120, 136, 126));
-            g.FillEllipse(&pb, px + 46 + i * 11, 21, 7, 7);
+            g.FillEllipse(&pb, px + ((g_lang == LANG_EN) ? 54 : 46) + i * 11, 21, 7, 7);
         }
-        drawTextPt(g, std::to_wstring(collected) + L"/6", fSm, (REAL)(px + 116), 16.0f, Color(235, 192, 234, 208));
+        drawTextPt(g, std::to_wstring(collected) + L"/6", fSm, (REAL)(px + ((g_lang == LANG_EN) ? 124 : 116)), 16.0f, Color(235, 192, 234, 208));
     }
 
     // 우측 통합 툴바
@@ -1909,19 +2053,22 @@ void renderTopHud(Graphics& g) {
             fillRoundRect(g, r.x, r.y, r.w, r.h, 5, Color(145, 58, 42, 24));
         }
         Color tc = mutedAlert ? Color(240, 232, 138, 142) : (hov ? Color(255, 255, 246, 224) : (highlight ? Theme::BrassLight() : Color(230, 226, 216, 200)));
-        Gdiplus::Font fBtn(L"맑은 고딕", 12, FontStyleBold, UnitPixel);
+        Gdiplus::Font fBtn(getSansFontName(), 12, FontStyleBold, UnitPixel);
         drawTextCentered(g, label, fBtn, RectF((REAL)r.x, (REAL)r.y, (REAL)r.w, (REAL)r.h), tc);
     };
 
     if (g_game.isDetectivePart()) {
-        drawGhost(b.move, L"저택 이동 M", g_hoverId == 100, true, false);
+        drawGhost(b.move, L3(L"저택 이동 M", L"Move M", L"移動 M"), g_hoverId == 100, true, false);
         Pen sep(Color(55, 200, 170, 90), 1.0f);
         g.DrawLine(&sep, b.move.x + b.move.w + 1, b.bar.y + 8, b.move.x + b.move.w + 1, b.bar.y + b.bar.h - 8);
     }
-    drawGhost(b.backlog, L"기록 L", g_hoverId == 101, false, false);
-    drawGhost(b.record,  L"수첩 C", g_hoverId == 102, false, false);
-    drawGhost(b.save,    L"저장 S", g_hoverId == 103, false, false);
-    drawGhost(b.mute,    g_audio.muted ? L"음향 OFF" : L"음향 ON", g_hoverId == 104, false, g_audio.muted);
+    drawGhost(b.backlog, L3(L"기록 L", L"Log L", L"履歴 L"), g_hoverId == 101, false, false);
+    drawGhost(b.record,  L3(L"수첩 C", L"Casebook C", L"手帳 C"), g_hoverId == 102, false, false);
+    drawGhost(b.save,    L3(L"저장 S", L"Save S", L"保存 S"), g_hoverId == 103, false, false);
+    drawGhost(b.mute,    g_audio.muted ? L3(L"음향 OFF", L"SFX OFF", L"音声 OFF") : L3(L"음향 ON", L"SFX ON", L"音声 ON"), g_hoverId == 104, false, g_audio.muted);
+    Pen sepL(Color(55, 200, 170, 90), 1.0f);
+    g.DrawLine(&sepL, b.lang.x - 1, b.bar.y + 8, b.lang.x - 1, b.bar.y + b.bar.h - 8);
+    drawGhost(b.lang, getLangCode(g_lang), g_hoverId == 105, true, false);
 }
 
 static std::wstring stripDuplicateSpeakerPrefix(const std::wstring& speaker, const std::wstring& text) {
@@ -1938,7 +2085,7 @@ static std::wstring stripDuplicateSpeakerPrefix(const std::wstring& speaker, con
 void renderDialogueBox(Graphics& g, int boxX, int boxY, int boxW, int boxH, bool showFooterHint) {
     drawVictorianSurface(g, boxX, boxY, boxW, boxH, 10, Color(238, 24, 19, 27), Color(246, 12, 10, 15), true);
 
-    bool isNarration = (g_game.currentSpeaker.empty() || g_game.currentSpeaker == L"나레이션");
+    bool isNarration = isNarrationSpeaker(g_game.currentSpeaker);
     std::wstring displayText;
     bool typing = false;
     {
@@ -1950,7 +2097,7 @@ void renderDialogueBox(Graphics& g, int boxX, int boxY, int boxW, int boxH, bool
 
     // 화자 명패 (바탕 세리프 + 캐릭터 액센트 바)
     if (!isNarration) {
-        Gdiplus::Font fSpeaker(L"바탕", 16, FontStyleBold, UnitPixel);
+        Gdiplus::Font fSpeaker(getSerifFontName(), 16, FontStyleBold, UnitPixel);
         RectF sm;
         g.MeasureString(g_game.currentSpeaker.c_str(), -1, &fSpeaker, PointF(0, 0), &sm);
         int tagW = (int)sm.Width + 46;
@@ -1969,7 +2116,7 @@ void renderDialogueBox(Graphics& g, int boxX, int boxY, int boxW, int boxH, bool
 
     int textTop = isNarration ? (boxY + 26) : (boxY + 30);
     int textH = boxH - 54;
-    Gdiplus::Font fBody(L"맑은 고딕", 20, isNarration ? FontStyleItalic : FontStyleRegular, UnitPixel);
+    Gdiplus::Font fBody(getSansFontName(), 20, isNarration ? FontStyleItalic : FontStyleRegular, UnitPixel);
     RectF rShadow((REAL)(boxX + 35), (REAL)(textTop + 1), (REAL)(boxW - 70), (REAL)textH);
     RectF rText((REAL)(boxX + 34), (REAL)textTop, (REAL)(boxW - 70), (REAL)textH);
 
@@ -1988,8 +2135,8 @@ void renderDialogueBox(Graphics& g, int boxX, int boxY, int boxW, int boxH, bool
     }
 
     if (showFooterHint && !typing) {
-        Gdiplus::Font fHint(L"맑은 고딕", 11, FontStyleRegular, UnitPixel);
-        drawTextPt(g, L"Space / 클릭", fHint, (REAL)(boxX + boxW - 118), (REAL)(boxY + boxH - 27), Color(165, 206, 186, 136));
+        Gdiplus::Font fHint(getSansFontName(), 11, FontStyleRegular, UnitPixel);
+        drawTextPt(g, L3(L"Space / 클릭", L"Space / Click", L"Space / クリック"), fHint, (REAL)(boxX + boxW - ((g_lang == LANG_JA) ? 142 : 124)), (REAL)(boxY + boxH - 27), Color(165, 206, 186, 136));
         float bob = sinf((float)g_game.animTick * 0.14f) * 3.0f;
         int ax = boxX + boxW - 32;
         int ay = boxY + boxH - 22 + (int)bob;
@@ -2014,18 +2161,18 @@ void renderChoicePanel(Graphics& g) {
     drawVictorianSurface(g, panelX, panelY, panelW, panelH, 11, Color(218, 22, 18, 26), Color(228, 12, 10, 16), false);
 
     // 헤더
-    const wchar_t* headerTxt = L"루시엔에게 질문하기";
-    if (g_game.currentMode == MODE_SERVANTS_MENU) headerTxt = L"발레리아에게 질문하기";
-    else if (g_game.currentMode == MODE_STUDY_MENU) headerTxt = L"서재 현장 조사";
+    const wchar_t* headerTxt = L3(L"루시엔에게 질문하기", L"Question Lucien", L"ルシエンに質問する");
+    if (g_game.currentMode == MODE_SERVANTS_MENU) headerTxt = L3(L"발레리아에게 질문하기", L"Question Valeria", L"ヴァレリアに質問する");
+    else if (g_game.currentMode == MODE_STUDY_MENU) headerTxt = L3(L"서재 현장 조사", L"Examine the Study", L"書斎を調べる");
 
-    Gdiplus::Font fHdr(L"바탕", 15, FontStyleBold, UnitPixel);
+    Gdiplus::Font fHdr(getSerifFontName(), 15, FontStyleBold, UnitPixel);
     drawTextCentered(g, headerTxt, fHdr, RectF((REAL)panelX, (REAL)(panelY + 6), (REAL)panelW, 30), Theme::BrassLight());
     drawOrnamentalRule(g, panelX + 24, panelX + panelW - 24, panelY + 38, Color(90, 206, 170, 82), Theme::BrassMid());
 
     Gdiplus::Font fKey(L"Georgia", 12, FontStyleBold, UnitPixel);
-    Gdiplus::Font fLabel(L"맑은 고딕", 14, FontStyleBold, UnitPixel);
-    Gdiplus::Font fBadge(L"맑은 고딕", 10, FontStyleBold, UnitPixel);
-    Gdiplus::Font fSub(L"맑은 고딕", 10, FontStyleRegular, UnitPixel);
+    Gdiplus::Font fLabel(getSansFontName(), 14, FontStyleBold, UnitPixel);
+    Gdiplus::Font fBadge(getSansFontName(), 10, FontStyleBold, UnitPixel);
+    Gdiplus::Font fSub(getSansFontName(), 10, FontStyleRegular, UnitPixel);
 
     for (int i = 0; i < total; ++i) {
         const auto& c = choices[i];
@@ -2081,10 +2228,10 @@ void renderDeductionUi(Graphics& g) {
     fillRoundRectGrad(g, sx, sy, sw, sh, 8, Color(230, 24, 19, 28), Color(236, 14, 12, 18));
     drawRoundRectBorder(g, sx, sy, sw, sh, 8, Color(155, 204, 168, 78), 1.1f);
 
-    const wchar_t* stepNames[3] = { L"범행 현장의 모습", L"빅토리아의 서재 방문", L"도난당한 손도끼" };
+    const wchar_t* stepNames[3] = { L3(L"범행 현장의 모습", L"Crime Scene", L"犯行現場の矛盾"), L3(L"빅토리아의 서재 방문", L"Victoria's Visit", L"ヴィクトリアの訪問"), L3(L"도난당한 손도끼", L"Stolen Hatchet", L"盗まれた手斧") };
     Gdiplus::Font fNum(L"Georgia", 12, FontStyleBold, UnitPixel);
-    Gdiplus::Font fStep(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
-    Gdiplus::Font fEng(L"맑은 고딕", 11, FontStyleBold, UnitPixel);
+    Gdiplus::Font fStep(getSansFontName(), 13, FontStyleBold, UnitPixel);
+    Gdiplus::Font fEng(getSansFontName(), 11, FontStyleBold, UnitPixel);
 
     int nodeX[3] = { sx + 26, sx + 340, sx + 668 };
     int lineEnd[2] = { nodeX[0] + 158, nodeX[1] + 188 };
@@ -2110,7 +2257,7 @@ void renderDeductionUi(Graphics& g) {
 
     // 엔진 상태 배지 (우측 정렬)
     bool aiOn = isOllamaAvailable();
-    std::wstring engLabel = aiOn ? L"Ollama AI 연결됨" : L"내장 논리 엔진";
+    std::wstring engLabel = aiOn ? L3(L"Ollama AI 연결됨", L"Ollama AI Ready", L"Ollama AI 接続済") : L3(L"내장 논리 엔진", L"Logic Engine", L"内蔵論理エンジン");
     Color engClr = aiOn ? Theme::Emerald() : Theme::Amber();
     int ex = sx + sw - 156;
     fillRoundRect(g, ex, sy + 8, 142, 26, 5, Color(195, 18, 22, 24));
@@ -2128,8 +2275,8 @@ void renderDeductionUi(Graphics& g) {
 
     if (g_game.isDeductionEvaluating) {
         int dots = (g_game.deductionThinkTick / 16) % 4;
-        std::wstring msg = L"루시엔이 추리를 검토하고 있습니다" + std::wstring(dots, L'.');
-        Gdiplus::Font fEval(L"맑은 고딕", 16, FontStyleBold, UnitPixel);
+        std::wstring msg = std::wstring(L3(L"루시엔이 추리를 검토하고 있습니다", L"Lucien is reviewing your deduction", L"ルシエンが推理を検討しています")) + std::wstring(dots, L'.');
+        Gdiplus::Font fEval(getSansFontName(), 16, FontStyleBold, UnitPixel);
         drawTextCentered(g, msg, fEval, RectF((REAL)bx, (REAL)(by + 12), (REAL)bw, 44), Theme::BrassLight());
 
         // 부드러운 움직이는 프로그레스 바
@@ -2140,18 +2287,18 @@ void renderDeductionUi(Graphics& g) {
         int segX = pBarX + (int)((pBarW - segW) * (0.5f - 0.5f * cosf(t * 6.28318f)));
         fillRoundRect(g, segX, pBarY, segW, pBarH, 3, Theme::BrassLight());
     } else {
-        Gdiplus::Font fLbl(L"맑은 고딕", 11, FontStyleBold, UnitPixel);
-        drawTextPt(g, L"추리 가설 입력", fLbl, (REAL)(bx + 18), (REAL)(by + 10), Theme::BrassLight());
-        drawTextPt(g, L"단서 간의 모순이나 이유를 문장으로 작성 후 Enter로 제출하세요.", fLbl, (REAL)(bx + 108), (REAL)(by + 10), Theme::Muted());
+        Gdiplus::Font fLbl(getSansFontName(), 11, FontStyleBold, UnitPixel);
+        drawTextPt(g, L3(L"추리 가설 입력", L"Your Deduction", L"推理の入力"), fLbl, (REAL)(bx + 18), (REAL)(by + 10), Theme::BrassLight());
+        drawTextPt(g, L3(L"단서 간의 모순이나 이유를 문장으로 작성 후 Enter로 제출하세요.", L"Explain the contradiction or reason in a full sentence, then press Enter.", L"手がかりの矛盾や理由を文章で入力し、Enterで提出してください。"), fLbl, (REAL)(bx + 116), (REAL)(by + 10), Theme::Muted());
 
         // Edit 컨트롤을 감싸는 입력 필드 박스 (Edit: 66, 636, 816, 30)
         fillRoundRect(g, 58, 632, 832, 46, 6, Color(255, 20, 22, 32));
         drawRoundRectBorder(g, 58, 632, 832, 46, 6, Color(205, 198, 162, 78), 1.3f);
 
-        Gdiplus::Font fBtn(L"맑은 고딕", 14, FontStyleBold, UnitPixel);
-        drawButton(g, { 904, 632, 152, 46 }, L"추리 제출", g_hoverId == 200, true, false, fBtn);
-        drawButton(g, { 1064, 632, 82, 46 }, L"힌트", g_hoverId == 201, false, false, fBtn);
-        drawButton(g, { 1154, 632, 66, 46 }, L"수첩", g_hoverId == 202, false, false, fBtn);
+        Gdiplus::Font fBtn(getSansFontName(), 14, FontStyleBold, UnitPixel);
+        drawButton(g, { 904, 632, 152, 46 }, L3(L"추리 제출", L"Submit", L"提出"), g_hoverId == 200, true, false, fBtn);
+        drawButton(g, { 1064, 632, 82, 46 }, L3(L"힌트", L"Hint", L"ヒント"), g_hoverId == 201, false, false, fBtn);
+        drawButton(g, { 1154, 632, 66, 46 }, L3(L"수첩", L"Notes", L"手帳"), g_hoverId == 202, false, false, fBtn);
     }
 }
 
@@ -2163,19 +2310,19 @@ void renderSaveLoadModal(Graphics& g) {
     int mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
     drawVictorianSurface(g, mx, my, mw, mh, 12, Theme::PanelTop(), Theme::PanelBot(), true);
 
-    Gdiplus::Font fTab(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
+    Gdiplus::Font fTab(getSansFontName(), 13, FontStyleBold, UnitPixel);
     bool isSave = g_game.isSaveModeInModal;
-    drawButton(g, { mx + 26, my + 22, 146, 36 }, L"저장하기", g_hoverId == 200, isSave, false, fTab);
-    drawButton(g, { mx + 180, my + 22, 146, 36 }, L"불러오기", g_hoverId == 201, !isSave, false, fTab);
-    drawButton(g, { mx + 334, my + 22, 134, 36 }, L"타이틀 화면", g_hoverId == 202, false, false, fTab);
+    drawButton(g, { mx + 26, my + 22, 146, 36 }, L3(L"저장하기", L"Save", L"保存"), g_hoverId == 200, isSave, false, fTab);
+    drawButton(g, { mx + 180, my + 22, 146, 36 }, L3(L"불러오기", L"Load", L"読込"), g_hoverId == 201, !isSave, false, fTab);
+    drawButton(g, { mx + 334, my + 22, 134, 36 }, L3(L"타이틀 화면", L"Title Screen", L"タイトル画面"), g_hoverId == 202, false, false, fTab);
     drawCloseButton(g, { mx + mw - 128, my + 22, 102, 36 }, g_hoverId == 203, fTab);
 
     Pen sep(Color(75, 206, 170, 82), 1.0f);
     g.DrawLine(&sep, mx + 26, my + 68, mx + mw - 26, my + 68);
 
     Gdiplus::Font fNum(L"Georgia", 14, FontStyleBold, UnitPixel);
-    Gdiplus::Font fLoc(L"맑은 고딕", 15, FontStyleBold, UnitPixel);
-    Gdiplus::Font fMeta(L"맑은 고딕", 12, FontStyleRegular, UnitPixel);
+    Gdiplus::Font fLoc(getSansFontName(), 15, FontStyleBold, UnitPixel);
+    Gdiplus::Font fMeta(getSansFontName(), 12, FontStyleRegular, UnitPixel);
 
     for (int i = 0; i < 3; ++i) {
         const auto& s = g_game.saveSlots[i];
@@ -2201,15 +2348,15 @@ void renderSaveLoadModal(Graphics& g) {
             if (prev.size() > 54) prev = prev.substr(0, 51) + L"...";
             drawTextLeft(g, prev, fMeta, RectF((REAL)(sx + 20), (REAL)(sy + 86), (REAL)(sw - 200), 22), Color(230, 222, 214, 200));
         } else {
-            drawTextPt(g, L"비어 있는 슬롯", fLoc, (REAL)(sx + 122), (REAL)(sy + 21), Theme::Muted());
-            drawTextPt(g, L"현재 진행 상황을 이곳에 저장할 수 있습니다.", fMeta, (REAL)(sx + 20), (REAL)(sy + 68), Color(145, 150, 140, 132));
+            drawTextPt(g, L3(L"비어 있는 슬롯", L"Empty Slot", L"空きスロット"), fLoc, (REAL)(sx + 122), (REAL)(sy + 21), Theme::Muted());
+            drawTextPt(g, L3(L"현재 진행 상황을 이곳에 저장할 수 있습니다.", L"You can save your current progress here.", L"現在の進行状況をここに保存できます。"), fMeta, (REAL)(sx + 20), (REAL)(sy + 68), Color(145, 150, 140, 132));
         }
 
-        drawButton(g, { sx + sw - 154, sy + 41, 132, 44 }, isSave ? L"저장" : L"불러오기", hov && enabled, isSave && enabled, !enabled, fTab);
+        drawButton(g, { sx + sw - 154, sy + 41, 132, 44 }, isSave ? L3(L"저장", L"Save", L"保存") : L3(L"불러오기", L"Load", L"読込"), hov && enabled, isSave && enabled, !enabled, fTab);
     }
 
-    Gdiplus::Font fFoot(L"맑은 고딕", 12, FontStyleRegular, UnitPixel);
-    drawTextCentered(g, L"숫자키 1~3으로 즉시 저장/불러오기  ·  Esc로 닫기", fFoot, RectF((REAL)mx, (REAL)(my + mh - 42), (REAL)mw, 28), Theme::Sepia());
+    Gdiplus::Font fFoot(getSansFontName(), 12, FontStyleRegular, UnitPixel);
+    drawTextCentered(g, L3(L"숫자키 1~3으로 즉시 저장/불러오기  ·  Esc로 닫기", L"Keys 1–3 to Save/Load  ·  Esc to Close", L"数字キー1〜3で保存・読込  ·  Escで閉じる"), fFoot, RectF((REAL)mx, (REAL)(my + mh - 42), (REAL)mw, 28), Theme::Sepia());
 }
 
 void renderCourtRecordModal(Graphics& g) {
@@ -2220,10 +2367,10 @@ void renderCourtRecordModal(Graphics& g) {
     int mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
     drawVictorianSurface(g, mx, my, mw, mh, 12, Theme::PanelTop(), Theme::PanelBot(), true);
 
-    Gdiplus::Font fTab(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
+    Gdiplus::Font fTab(getSansFontName(), 13, FontStyleBold, UnitPixel);
     bool isProf = (g_game.currentRecordTab == TAB_PROFILES);
-    std::wstring tProf = L"인물 (" + std::to_wstring(g_game.countUnlockedProfiles()) + L"/" + std::to_wstring((int)g_game.profiles.size()) + L")";
-    std::wstring tEv   = L"단서·메모 (" + std::to_wstring(g_game.countUnlockedEvidences()) + L"/" + std::to_wstring((int)g_game.evidences.size()) + L")";
+    std::wstring tProf = std::wstring(L3(L"인물 (", L"Profiles (", L"人物 (")) + std::to_wstring(g_game.countUnlockedProfiles()) + L"/" + std::to_wstring((int)g_game.profiles.size()) + L")";
+    std::wstring tEv   = std::wstring(L3(L"단서·메모 (", L"Clues (", L"手掛・メモ (")) + std::to_wstring(g_game.countUnlockedEvidences()) + L"/" + std::to_wstring((int)g_game.evidences.size()) + L")";
 
     drawButton(g, { mx + 26, my + 22, 166, 36 }, tProf.c_str(), g_hoverId == 200, isProf, false, fTab);
     drawButton(g, { mx + 200, my + 22, 186, 36 }, tEv.c_str(), g_hoverId == 201, !isProf, false, fTab);
@@ -2242,8 +2389,8 @@ void renderCourtRecordModal(Graphics& g) {
     if (g_game.recordScrollOffset > maxScroll) g_game.recordScrollOffset = maxScroll;
     if (g_game.recordScrollOffset < 0) g_game.recordScrollOffset = 0;
 
-    Gdiplus::Font fItem(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
-    Gdiplus::Font fSub(L"맑은 고딕", 11, FontStyleRegular, UnitPixel);
+    Gdiplus::Font fItem(getSansFontName(), 13, FontStyleBold, UnitPixel);
+    Gdiplus::Font fSub(getSansFontName(), 11, FontStyleRegular, UnitPixel);
 
     for (int v = 0; v < visibleRows; ++v) {
         int idx = v + g_game.recordScrollOffset;
@@ -2267,7 +2414,7 @@ void renderCourtRecordModal(Graphics& g) {
             drawTextLeft(g, title, fItem, RectF((REAL)(listX + 22), (REAL)(ry + 4), (REAL)(listW - 46), 18), sel ? Color(255, 255, 246, 220) : Theme::Parchment());
             drawTextLeft(g, sub, fSub, RectF((REAL)(listX + 22), (REAL)(ry + 22), (REAL)(listW - 46), 16), Theme::Sepia());
         } else {
-            drawTextLeft(g, L"???  (미확인)", fItem, RectF((REAL)(listX + 22), (REAL)ry, (REAL)(listW - 46), (REAL)(rowH - 6)), Theme::Muted());
+            drawTextLeft(g, L3(L"???  (미확인)", L"???  (Locked)", L"???  (未確認)"), fItem, RectF((REAL)(listX + 22), (REAL)ry, (REAL)(listW - 46), (REAL)(rowH - 6)), Theme::Muted());
         }
     }
 
@@ -2305,9 +2452,9 @@ void renderCourtRecordModal(Graphics& g) {
                 }
             }
 
-            Gdiplus::Font fTitle(L"바탕", 22, FontStyleBold, UnitPixel);
-            Gdiplus::Font fTag(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
-            Gdiplus::Font fDesc(L"맑은 고딕", 16, FontStyleRegular, UnitPixel);
+            Gdiplus::Font fTitle(getSerifFontName(), 22, FontStyleBold, UnitPixel);
+            Gdiplus::Font fTag(getSansFontName(), 13, FontStyleBold, UnitPixel);
+            Gdiplus::Font fDesc(getSansFontName(), 16, FontStyleRegular, UnitPixel);
 
             {
                 SolidBrush tb(Theme::BrassLight());
@@ -2320,13 +2467,13 @@ void renderCourtRecordModal(Graphics& g) {
                 g.DrawString(desc.c_str(), -1, &fDesc, RectF((REAL)(dx + 28), (REAL)(sepY + 22), (REAL)(dw - 56), (REAL)(dh - (sepY - dy) - 38)), NULL, &db);
             }
         } else {
-            Gdiplus::Font fLock(L"맑은 고딕", 15, FontStyleBold, UnitPixel);
-            drawTextCentered(g, L"아직 확보되지 않은 항목입니다.\n저택을 조사하여 단서를 수집하세요.", fLock, RectF((REAL)dx, (REAL)dy, (REAL)dw, (REAL)dh), Theme::Muted());
+            Gdiplus::Font fLock(getSansFontName(), 15, FontStyleBold, UnitPixel);
+            drawTextCentered(g, L3(L"아직 확보되지 않은 항목입니다.\n저택을 조사하여 단서를 수집하세요.", L"Not yet discovered.\nInvestigate the manor to collect clues.", L"まだ入手していない項目です。\n屋敷を調べて手がかりを集めてください。"), fLock, RectF((REAL)dx, (REAL)dy, (REAL)dw, (REAL)dh), Theme::Muted());
         }
     }
 
-    Gdiplus::Font fFoot(L"맑은 고딕", 12, FontStyleRegular, UnitPixel);
-    drawTextCentered(g, L"↑/↓ 또는 마우스 휠로 스크롤  ·  1/2 탭 전환  ·  Esc로 닫기", fFoot, RectF((REAL)mx, (REAL)(my + mh - 40), (REAL)mw, 28), Theme::Sepia());
+    Gdiplus::Font fFoot(getSansFontName(), 12, FontStyleRegular, UnitPixel);
+    drawTextCentered(g, L3(L"↑/↓ 또는 마우스 휠로 스크롤  ·  1/2 탭 전환  ·  Esc로 닫기", L"↑/↓ or Wheel to Scroll  ·  1/2 Switch Tab  ·  Esc to Close", L"↑/↓・ホイールでスクロール  ·  1/2 タブ切替  ·  Escで閉じる"), fFoot, RectF((REAL)mx, (REAL)(my + mh - 40), (REAL)mw, 28), Theme::Sepia());
 }
 
 void renderManorNavModal(Graphics& g) {
@@ -2337,11 +2484,11 @@ void renderManorNavModal(Graphics& g) {
     int mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
     drawVictorianSurface(g, mx, my, mw, mh, 12, Theme::PanelTop(), Theme::PanelBot(), true);
 
-    Gdiplus::Font fTitle(L"바탕", 22, FontStyleBold, UnitPixel);
-    Gdiplus::Font fSub(L"맑은 고딕", 12, FontStyleRegular, UnitPixel);
-    Gdiplus::Font fTab(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
-    drawTextPt(g, L"서비톤 백작 저택 이동", fTitle, (REAL)(mx + 28), (REAL)(my + 18), Theme::BrassLight());
-    drawTextPt(g, L"이동할 장소를 선택하세요  ·  숫자키 1~5 또는 클릭", fSub, (REAL)(mx + 30), (REAL)(my + 48), Theme::Sepia());
+    Gdiplus::Font fTitle(getSerifFontName(), 22, FontStyleBold, UnitPixel);
+    Gdiplus::Font fSub(getSansFontName(), 12, FontStyleRegular, UnitPixel);
+    Gdiplus::Font fTab(getSansFontName(), 13, FontStyleBold, UnitPixel);
+    drawTextPt(g, L3(L"서비톤 백작 저택 이동", L"Surbiton Manor Map", L"サービトン伯爵邸 移動"), fTitle, (REAL)(mx + 28), (REAL)(my + 18), Theme::BrassLight());
+    drawTextPt(g, L3(L"이동할 장소를 선택하세요  ·  숫자키 1~5 또는 클릭", L"Choose a destination  ·  Keys 1–5 or Click", L"移動先を選んでください  ·  数字キー1〜5またはクリック"), fSub, (REAL)(mx + 30), (REAL)(my + 48), Theme::Sepia());
     drawCloseButton(g, { mx + mw - 128, my + 22, 102, 36 }, g_hoverId == 205, fTab);
 
     Pen sep(Color(75, 206, 170, 82), 1.0f);
@@ -2362,33 +2509,36 @@ void renderManorNavModal(Graphics& g) {
     bool srvAll = g_game.topicDoneServants[0] && g_game.topicDoneServants[1] && g_game.topicDoneServants[2] && g_game.topicDoneServants[3];
     bool stdAll = g_game.studyExamined[0] && g_game.studyExamined[1] && g_game.studyExamined[2] && g_game.studyExamined[3];
 
+    const wchar_t* stCur = L3(L"현재 위치", L"Here", L"現在地");
+    const wchar_t* stDone = L3(L"✓ 탐문 완료", L"✓ Done", L"✓ 聴取済");
+    const wchar_t* stAvail = L3(L"조사 가능", L"Available", L"調査可能");
     LocCard cards[5] = {
-        { L"1", L"응접실", L"루시엔이 사건 파일과 용의자들의 관계를 검토 중인 곳",
-            (g_game.currentLocation == LOC_RECEPTION) ? L"현재 위치" : (recAll ? L"✓ 탐문 완료" : L"조사 가능"),
+        { L"1", L3(L"응접실", L"Drawing Room", L"応接室"), L3(L"루시엔이 사건 파일과 용의자들의 관계를 검토 중인 곳", L"Where Lucien reviews the case files and suspects", L"ルシエンが事件ファイルと容疑者を確認している部屋"),
+            (g_game.currentLocation == LOC_RECEPTION) ? stCur : (recAll ? stDone : stAvail),
             (g_game.currentLocation == LOC_RECEPTION) ? Theme::BrassLight() : (recAll ? Theme::Emerald() : Color(255, 168, 206, 240)),
             g_game.thumbStudy.get(), g_game.currentLocation == LOC_RECEPTION, false },
-        { L"2", L"아서 각하의 서재", L"초상화, 마스킹 테이프, 출입문, 창문 등 현장 단서 조사",
-            (g_game.currentLocation == LOC_STUDY) ? L"현재 위치" : (stdAll ? L"✓ 조사 완료" : L"조사 가능"),
+        { L"2", L3(L"아서 각하의 서재", L"Lord Arthur's Study", L"アーサー閣下の書斎"), L3(L"초상화, 마스킹 테이프, 출입문, 창문 등 현장 단서 조사", L"Examine portrait, tape outline, door, and window", L"肖像画・テープ・扉・窓など現場の手がかりを調査"),
+            (g_game.currentLocation == LOC_STUDY) ? stCur : (stdAll ? L3(L"✓ 조사 완료", L"✓ Done", L"✓ 調査済") : stAvail),
             (g_game.currentLocation == LOC_STUDY) ? Theme::BrassLight() : (stdAll ? Theme::Emerald() : Color(255, 168, 206, 240)),
             g_game.thumbCrimeScene.get(), g_game.currentLocation == LOC_STUDY, false },
-        { L"3", L"정원", L"조각상 뒤에서 울고 있는 빅토리아 양을 만날 수 있는 곳",
-            g_game.visitedGarden ? L"✓ 방문 완료" : L"NEW",
+        { L"3", L3(L"정원", L"Garden", L"庭園"), L3(L"조각상 뒤에서 울고 있는 빅토리아 양을 만날 수 있는 곳", L"Find Lady Victoria weeping behind the garden statue", L"石像の陰で泣いているヴィクトリア嬢がいる場所"),
+            g_game.visitedGarden ? L3(L"✓ 방문 완료", L"✓ Visited", L"✓ 訪問済") : L"NEW",
             g_game.visitedGarden ? Theme::Emerald() : Theme::Amber(),
             g_game.thumbWindowZoom.get(), false, false },
-        { L"4", L"하인들의 침소", L"하녀장 발레리아에게 사건 당시 상황과 증언을 듣는 곳",
-            (g_game.currentLocation == LOC_SERVANTS) ? L"현재 위치" : (srvAll ? L"✓ 탐문 완료" : (g_game.visitedServants ? L"조사 가능" : L"NEW")),
+        { L"4", L3(L"하인들의 침소", L"Servants' Quarters", L"使用人部屋"), L3(L"하녀장 발레리아에게 사건 당시 상황과 증언을 듣는 곳", L"Question Head Maid Valeria about the night of the murder", L"メイド長ヴァレリアから当時の状況と証言を聞く場所"),
+            (g_game.currentLocation == LOC_SERVANTS) ? stCur : (srvAll ? stDone : (g_game.visitedServants ? stAvail : L"NEW")),
             (g_game.currentLocation == LOC_SERVANTS) ? Theme::BrassLight() : (srvAll ? Theme::Emerald() : Theme::Amber()),
             g_game.thumbMansionGate.get(), g_game.currentLocation == LOC_SERVANTS, false },
-        { L"5", L"오후 5시 AI 추리 세션", L"수집한 단서를 바탕으로 루시엔과 3가지 핵심 모순을 추리",
-            g_game.discussedChamberlain ? L"추리 가능" : L"잠김",
+        { L"5", L3(L"오후 5시 AI 추리 세션", L"5:00 PM AI Deduction", L"午後5時 AI推理セッション"), L3(L"수집한 단서를 바탕으로 루시엔과 3가지 핵심 모순을 추리", L"Work through 3 core contradictions with Lucien", L"集めた手がかりをもとにルシエンと3つの矛盾を推理"),
+            g_game.discussedChamberlain ? L3(L"추리 가능", L"Ready", L"推理可能") : L3(L"잠김", L"Locked", L"未解放"),
             g_game.discussedChamberlain ? Theme::BrassLight() : Theme::Muted(),
             g_game.thumbOffice.get(), false, !g_game.discussedChamberlain }
     };
 
     Gdiplus::Font fKey(L"Georgia", 13, FontStyleBold, UnitPixel);
-    Gdiplus::Font fName(L"맑은 고딕", 16, FontStyleBold, UnitPixel);
-    Gdiplus::Font fDesc(L"맑은 고딕", 13, FontStyleRegular, UnitPixel);
-    Gdiplus::Font fBadge(L"맑은 고딕", 11, FontStyleBold, UnitPixel);
+    Gdiplus::Font fName(getSansFontName(), 16, FontStyleBold, UnitPixel);
+    Gdiplus::Font fDesc(getSansFontName(), 13, FontStyleRegular, UnitPixel);
+    Gdiplus::Font fBadge(getSansFontName(), 11, FontStyleBold, UnitPixel);
 
     for (int i = 0; i < 5; ++i) {
         int cx = mx + 26, cy = my + 86 + i * 96, cw = mw - 52, ch = 84;
@@ -2428,7 +2578,7 @@ void renderManorNavModal(Graphics& g) {
 
         drawTextPt(g, cards[i].desc, fDesc, (REAL)(cx + 132), (REAL)(cy + 48), cards[i].locked ? Color(138, 142, 136, 130) : Theme::Sepia());
 
-        std::wstring actTxt = cards[i].isCurrent ? L"머무름" : (cards[i].locked ? L"조사 필요" : L"이동 →");
+        std::wstring actTxt = cards[i].isCurrent ? L3(L"머무름", L"Stay", L"滞在") : (cards[i].locked ? L3(L"조사 필요", L"Locked", L"要調査") : L3(L"이동 →", L"Go →", L"移動 →"));
         drawButton(g, { cx + cw - 134, cy + 21, 114, 42 }, actTxt.c_str(), hov && !cards[i].locked,
             (i == 4 && !cards[i].locked), cards[i].locked || cards[i].isCurrent, fTab);
     }
@@ -2442,9 +2592,9 @@ void renderBacklogModal(Graphics& g) {
     int mx = (VIEW_W - mw) / 2, my = (VIEW_H - mh) / 2;
     drawVictorianSurface(g, mx, my, mw, mh, 12, Theme::PanelTop(), Theme::PanelBot(), true);
 
-    Gdiplus::Font fTitle(L"바탕", 20, FontStyleBold, UnitPixel);
-    Gdiplus::Font fTab(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
-    drawTextPt(g, L"대화 기록", fTitle, (REAL)(mx + 28), (REAL)(my + 24), Theme::BrassLight());
+    Gdiplus::Font fTitle(getSerifFontName(), 20, FontStyleBold, UnitPixel);
+    Gdiplus::Font fTab(getSansFontName(), 13, FontStyleBold, UnitPixel);
+    drawTextPt(g, L3(L"대화 기록", L"Dialogue Log", L"会話履歴"), fTitle, (REAL)(mx + 28), (REAL)(my + 24), Theme::BrassLight());
     drawCloseButton(g, { mx + mw - 128, my + 22, 102, 36 }, g_hoverId == 200, fTab);
 
     Pen sep(Color(75, 206, 170, 82), 1.0f);
@@ -2454,12 +2604,12 @@ void renderBacklogModal(Graphics& g) {
     fillRoundRect(g, lx, ly, lw, lh, 8, Color(205, 11, 10, 15));
     drawRoundRectBorder(g, lx, ly, lw, lh, 8, Color(125, 182, 148, 72), 1.0f);
 
-    Gdiplus::Font fSp(L"바탕", 14, FontStyleBold, UnitPixel);
-    Gdiplus::Font fTx(L"맑은 고딕", 14, FontStyleRegular, UnitPixel);
+    Gdiplus::Font fSp(getSerifFontName(), 14, FontStyleBold, UnitPixel);
+    Gdiplus::Font fTx(getSansFontName(), 14, FontStyleRegular, UnitPixel);
 
     int total = (int)g_game.dialogueHistory.size();
     if (total == 0) {
-        drawTextCentered(g, L"아직 대화 기록이 없습니다.", fTx, RectF((REAL)lx, (REAL)ly, (REAL)lw, (REAL)lh), Theme::Muted());
+        drawTextCentered(g, L3(L"아직 대화 기록이 없습니다.", L"No dialogue history yet.", L"まだ会話履歴はありません。"), fTx, RectF((REAL)lx, (REAL)ly, (REAL)lw, (REAL)lh), Theme::Muted());
         return;
     }
 
@@ -2496,8 +2646,8 @@ void renderBacklogModal(Graphics& g) {
         fillRoundRect(g, sbX, thumbY, 4, thumbH, 2, Theme::BrassMid());
     }
 
-    Gdiplus::Font fFoot(L"맑은 고딕", 12, FontStyleRegular, UnitPixel);
-    drawTextCentered(g, L"마우스 휠 또는 ↑/↓로 스크롤  ·  L / Esc로 닫기", fFoot, RectF((REAL)mx, (REAL)(my + mh - 40), (REAL)mw, 28), Theme::Sepia());
+    Gdiplus::Font fFoot(getSansFontName(), 12, FontStyleRegular, UnitPixel);
+    drawTextCentered(g, L3(L"마우스 휠 또는 ↑/↓로 스크롤  ·  L / Esc로 닫기", L"Wheel or ↑/↓ to Scroll  ·  L / Esc to Close", L"ホイール・↑/↓でスクロール  ·  L / Escで閉じる"), fFoot, RectF((REAL)mx, (REAL)(my + mh - 40), (REAL)mw, 28), Theme::Sepia());
 }
 
 void renderDay1CompleteScreen(Graphics& g) {
@@ -2510,19 +2660,19 @@ void renderDay1CompleteScreen(Graphics& g) {
     drawVictorianSurface(g, cx, cy, cw, ch, 12, Theme::PanelTop(), Theme::PanelBot(), true);
 
     Gdiplus::Font fSub(L"Georgia", 13, FontStyleBold, UnitPixel);
-    Gdiplus::Font fTitle(L"바탕", 30, FontStyleBold, UnitPixel);
-    Gdiplus::Font fStat(L"맑은 고딕", 16, FontStyleRegular, UnitPixel);
-    Gdiplus::Font fBtn(L"맑은 고딕", 14, FontStyleBold, UnitPixel);
+    Gdiplus::Font fTitle(getSerifFontName(), 30, FontStyleBold, UnitPixel);
+    Gdiplus::Font fStat(getSansFontName(), 16, FontStyleRegular, UnitPixel);
+    Gdiplus::Font fBtn(getSansFontName(), 14, FontStyleBold, UnitPixel);
 
     drawTextCentered(g, L"DAY 1 COMPLETE", fSub, RectF((REAL)cx, (REAL)(cy + 36), (REAL)cw, 24), Theme::BrassMid());
-    drawTextCentered(g, L"1일차 수사 종료", fTitle, RectF((REAL)cx, (REAL)(cy + 68), (REAL)cw, 44), Theme::Parchment());
+    drawTextCentered(g, L3(L"1일차 수사 종료", L"End of Day 1", L"1日目捜査終了"), fTitle, RectF((REAL)cx, (REAL)(cy + 68), (REAL)cw, 44), Theme::Parchment());
 
-    std::wstring stats = L"등록 인물  " + std::to_wstring(g_game.countUnlockedProfiles()) + L" / " + std::to_wstring((int)g_game.profiles.size()) +
-                         L"     ·     확보 단서  " + std::to_wstring(g_game.countUnlockedEvidences()) + L" / " + std::to_wstring((int)g_game.evidences.size());
+    std::wstring stats = std::wstring(L3(L"등록 인물  ", L"Profiles  ", L"登録人物  ")) + std::to_wstring(g_game.countUnlockedProfiles()) + L" / " + std::to_wstring((int)g_game.profiles.size()) +
+                         L3(L"     ·     확보 단서  ", L"     ·     Clues  ", L"     ·     手掛  ") + std::to_wstring(g_game.countUnlockedEvidences()) + L" / " + std::to_wstring((int)g_game.evidences.size());
     drawTextCentered(g, stats, fStat, RectF((REAL)cx, (REAL)(cy + 132), (REAL)cw, 32), Theme::BrassLight());
     drawOrnamentalRule(g, cx + 80, cx + cw - 80, cy + 186, Color(115, 206, 170, 82), Theme::BrassLight());
 
-    const wchar_t* labels[4] = { L"타이틀 화면", L"수사 수첩 보기", L"클리어 기록 저장", L"게임 종료" };
+    const wchar_t* labels[4] = { L3(L"타이틀 화면", L"Title Screen", L"タイトルへ"), L3(L"수사 수첩 보기", L"Casebook", L"捜査手帳"), L3(L"클리어 기록 저장", L"Save Clear Data", L"クリア保存"), L3(L"게임 종료", L"Quit", L"終了") };
     for (int i = 0; i < 4; ++i) {
         int bx = cx + 56 + (i % 2) * 272;
         int by = cy + 214 + (i / 2) * 60;
@@ -2564,8 +2714,8 @@ void renderToast(Graphics& g) {
     drawRoundRectBorder(g, tx, ty, tw, th, 8, Color(ab, 208, 174, 86), 1.2f);
     fillRoundRect(g, tx + 8, ty + 10, 4, th - 20, 2, accent);
 
-    Gdiplus::Font fT(L"맑은 고딕", 11, FontStyleBold, UnitPixel);
-    Gdiplus::Font fN(L"맑은 고딕", 13, FontStyleBold, UnitPixel);
+    Gdiplus::Font fT(getSansFontName(), 11, FontStyleBold, UnitPixel);
+    Gdiplus::Font fN(getSansFontName(), 13, FontStyleBold, UnitPixel);
     drawTextLeft(g, g_game.notice.title, fT, RectF((REAL)(tx + 22), (REAL)(ty + 8), (REAL)(tw - 34), 16), accent);
     drawTextLeft(g, g_game.notice.name, fN, RectF((REAL)(tx + 22), (REAL)(ty + 26), (REAL)(tw - 34), 20), Color(a, 246, 240, 228));
 }
@@ -2647,11 +2797,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
             CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-            L"맑은 고딕"
+            getSansFontName()
         );
         SendMessage(g_hwndDeductionEdit, WM_SETFONT, (WPARAM)hEditFont, TRUE);
         SendMessageW(g_hwndDeductionEdit, EM_SETCUEBANNER, TRUE,
-            (LPARAM)L"단서 간의 모순이나 이유를 문장으로 입력하고 Enter를 누르세요...");
+            (LPARAM)L3(L"단서 간의 모순이나 이유를 문장으로 입력하고 Enter를 누르세요...", L"Type your deduction explaining the contradiction or reason, then press Enter...", L"手がかりの矛盾や理由を文章で入力し、Enterを押してください..."));
         g_oldEditProc = (WNDPROC)SetWindowLongPtr(g_hwndDeductionEdit, GWLP_WNDPROC, (LONG_PTR)DeductionEditSubclassProc);
         ShowWindow(g_hwndDeductionEdit, SW_HIDE);
 
@@ -2880,8 +3030,13 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         g_hoverId = -1;
 
         if (g_game.currentMode == MODE_TITLE_SCREEN) {
-            for (int i = 0; i < 4; ++i) {
-                if (UiRect{ 88, 354 + i * 62, 344, 48 }.contains(x, y)) { g_hoverId = 200 + i; break; }
+            for (int li = 0; li < 3; ++li) {
+                if (getTitleLangRect(li).contains(x, y)) { g_hoverId = 220 + li; break; }
+            }
+            if (g_hoverId == -1) {
+                for (int i = 0; i < 4; ++i) {
+                    if (UiRect{ 88, 354 + i * 62, 344, 48 }.contains(x, y)) { g_hoverId = 200 + i; break; }
+                }
             }
         } else if (g_game.currentMode == MODE_DAY1_COMPLETE) {
             int cw = 640, ch = 368, cx = (VIEW_W - cw) / 2, cy = (VIEW_H - ch) / 2;
@@ -2929,6 +3084,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             else if (b.record.contains(x, y)) g_hoverId = 102;
             else if (b.save.contains(x, y)) g_hoverId = 103;
             else if (b.mute.contains(x, y)) g_hoverId = 104;
+            else if (b.lang.contains(x, y)) g_hoverId = 105;
             else if (g_game.currentMode == MODE_AI_DEDUCTION && !g_game.isDeductionEvaluating) {
                 if (UiRect{ 904, 632, 152, 46 }.contains(x, y)) g_hoverId = 200;
                 else if (UiRect{ 1064, 632, 82, 46 }.contains(x, y)) g_hoverId = 201;
@@ -2959,6 +3115,13 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         int x = LOWORD(lParam), y = HIWORD(lParam);
 
         if (g_game.currentMode == MODE_TITLE_SCREEN) {
+            for (int li = 0; li < 3; ++li) {
+                if (getTitleLangRect(li).contains(x, y)) {
+                    g_game.setLanguage((GameLanguage)li, hWnd);
+                    InvalidateRect(hWnd, NULL, FALSE);
+                    return 0;
+                }
+            }
             for (int i = 0; i < 4; ++i) {
                 if (UiRect{ 88, 354 + i * 62, 344, 48 }.contains(x, y)) {
                     if (i == 0) g_game.restartStory();
@@ -3064,6 +3227,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         if (b.record.contains(x, y))  { g_game.openCourtRecord(); InvalidateRect(hWnd, NULL, FALSE); return 0; }
         if (b.save.contains(x, y))    { g_game.openSaveLoadModal(true); InvalidateRect(hWnd, NULL, FALSE); return 0; }
         if (b.mute.contains(x, y))    { g_audio.toggleMute(); InvalidateRect(hWnd, NULL, FALSE); return 0; }
+        if (b.lang.contains(x, y))    { g_game.setLanguage((GameLanguage)(((int)g_lang + 1) % 3), hWnd); InvalidateRect(hWnd, NULL, FALSE); return 0; }
 
         if (g_game.currentMode == MODE_AI_DEDUCTION) {
             if (!g_game.isDeductionEvaluating) {
@@ -3231,6 +3395,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     ULONG_PTR gdiplusToken;
     GdiplusStartup(&gdiplusToken, &gdiplusStartupInput, NULL);
 
+    g_lang = loadSavedLanguage();
+    g_game.initDatabase();
+    g_game.initOpeningScript();
     g_game.loadImages();
 
     const wchar_t CLASS_NAME[] = L"ArmchairDetectiveWindowClass";
@@ -3256,7 +3423,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     HWND hWnd = CreateWindowExW(
         0, CLASS_NAME,
-        L"안락의자 탐정 루시엔 — Armchair Detective",
+        L3(L"안락의자 탐정 루시엔 — Armchair Detective", L"Armchair Detective — Lucien's Casebook", L"安楽椅子探偵ルシエン — Armchair Detective"),
         style,
         posX, posY, winW, winH,
         NULL, NULL, hInstance, NULL

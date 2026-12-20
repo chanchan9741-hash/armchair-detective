@@ -95,9 +95,13 @@ public:
     void playTextBlip(const std::wstring& speaker) {
         if (muted) return;
         const std::vector<char>* buf = &blipSystem;
-        if (speaker == L"루시엔" || speaker == L"빅토리아" || speaker == L"발레리아") {
+        if (speaker == L"루시엔" || speaker == L"빅토리아" || speaker == L"발레리아" ||
+            speaker == L"Lucien" || speaker == L"Victoria" || speaker == L"Valeria" ||
+            speaker == L"ルシエン" || speaker == L"ヴィクトリア" || speaker == L"ヴァレリア") {
             buf = &blipFemale;
-        } else if (speaker == L"나" || speaker == L"윌리엄" || speaker == L"켈러 경감" || speaker == L"아서 각하" || speaker == L"아서 경") {
+        } else if (speaker == L"나" || speaker == L"윌리엄" || speaker == L"켈러 경감" || speaker == L"아서 각하" || speaker == L"아서 경" ||
+                   speaker == L"Me" || speaker == L"William" || speaker == L"Inspector Keller" || speaker == L"Lord Arthur" ||
+                   speaker == L"僕" || speaker == L"ウィリアム" || speaker == L"ケラー警部" || speaker == L"アーサー閣下") {
             buf = &blipMale;
         }
         if (buf && !buf->empty()) {

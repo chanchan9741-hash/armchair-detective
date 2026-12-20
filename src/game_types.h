@@ -24,6 +24,12 @@
 // ============================================================================
 // Enums & Game Definitions
 // ============================================================================
+enum GameLanguage {
+    LANG_KO = 0,
+    LANG_EN = 1,
+    LANG_JA = 2
+};
+
 enum YakumoExpression {
     EXPR_IDLE = 0,
     EXPR_THINKING = 1,

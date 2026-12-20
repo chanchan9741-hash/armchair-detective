@@ -18,4 +18,4 @@ bool ensureOllamaRunning();
 void probeOllamaAsync();
 void warmupAiModel(const std::string& modelName = "");
 void unloadAiModel(const std::string& modelName = "");
-void evaluateDeductionAsync(HWND hWnd, int step, const std::wstring& userInput);
+void evaluateDeductionAsync(HWND hWnd, int step, const std::wstring& userInput, GameLanguage lang = LANG_KO);

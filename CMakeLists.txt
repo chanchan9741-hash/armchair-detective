@@ -8,6 +8,9 @@ add_executable(chair_sherlock WIN32
     src/main.cpp
     src/ai_engine.cpp
     src/storyline.cpp
+    src/storyline_ko.cpp
+    src/storyline_en.cpp
+    src/storyline_ja.cpp
 )
 
 target_link_libraries(chair_sherlock PRIVATE gdiplus gdi32 user32 winmm winhttp)
