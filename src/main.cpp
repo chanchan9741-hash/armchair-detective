@@ -9,7 +9,9 @@
 #include <gdiplus.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <ctime>
+#include <unordered_map>
 
 #include "game_types.h"
 #include "audio_manager.h"
@@ -139,32 +141,154 @@ public:
 
     std::mutex dialogueMutex;
 
-    // 배경 이미지
-    std::unique_ptr<Gdiplus::Image> imgBgStudy;
-    std::unique_ptr<Gdiplus::Image> imgBgOffice;
-    std::unique_ptr<Gdiplus::Image> imgBgMansionGate;
-    std::unique_ptr<Gdiplus::Image> imgBgCrimeScene;
-    std::unique_ptr<Gdiplus::Image> imgBgPortraitZoom;
-    std::unique_ptr<Gdiplus::Image> imgBgWindowZoom;
+    // 배경 이미지 (1280x720 PARGB 사전 스케일링 캐시)
+    std::unique_ptr<Gdiplus::Bitmap> imgBgStudy;
+    std::unique_ptr<Gdiplus::Bitmap> imgBgOffice;
+    std::unique_ptr<Gdiplus::Bitmap> imgBgMansionGate;
+    std::unique_ptr<Gdiplus::Bitmap> imgBgCrimeScene;
+    std::unique_ptr<Gdiplus::Bitmap> imgBgPortraitZoom;
+    std::unique_ptr<Gdiplus::Bitmap> imgBgWindowZoom;
 
-    // 루시엔 5종 표정
+    // 저택 이동 미니 썸네일 (104x62 라운드 PARGB 캐시)
+    std::unique_ptr<Gdiplus::Bitmap> thumbStudy;
+    std::unique_ptr<Gdiplus::Bitmap> thumbOffice;
+    std::unique_ptr<Gdiplus::Bitmap> thumbMansionGate;
+    std::unique_ptr<Gdiplus::Bitmap> thumbCrimeScene;
+    std::unique_ptr<Gdiplus::Bitmap> thumbWindowZoom;
+
+    // 사전 렌더링 따뜻한 글로우 (PathGradientBrush 재계산 제거)
+    std::unique_ptr<Gdiplus::Bitmap> imgWarmGlow;
+
+    // 원본 캐릭터 스프라이트 (지연 PARGB 스케일 캐시의 소스)
     std::unique_ptr<Gdiplus::Image> imgLucienIdle;
     std::unique_ptr<Gdiplus::Image> imgLucienThinking;
     std::unique_ptr<Gdiplus::Image> imgLucienSmug;
     std::unique_ptr<Gdiplus::Image> imgLucienShocked;
     std::unique_ptr<Gdiplus::Image> imgLucienObjection;
 
-    // 등장인물 스프라이트
     std::unique_ptr<Gdiplus::Image> imgWilliam;
     std::unique_ptr<Gdiplus::Image> imgKeller;
     std::unique_ptr<Gdiplus::Image> imgValeria;
     std::unique_ptr<Gdiplus::Image> imgProtagonist;
     std::unique_ptr<Gdiplus::Image> imgVictoria;
 
+    // 1:1 고속 복사용 지연 스프라이트/초상화 캐시
+    std::unordered_map<uint64_t, std::unique_ptr<Gdiplus::Bitmap>> spriteCache;
+    std::unordered_map<std::wstring, std::unique_ptr<Gdiplus::Bitmap>> portraitCache;
+
     GameEngine() {
         initDatabase();
         initOpeningScript();
         refreshAllSaveSlots();
+    }
+
+    static std::unique_ptr<Gdiplus::Bitmap> makeCoverBitmap(Gdiplus::Image* src, int w, int h, int roundR = 0) {
+        if (!src || w <= 0 || h <= 0) return nullptr;
+        auto bmp = std::make_unique<Gdiplus::Bitmap>(w, h, PixelFormat32bppPARGB);
+        Graphics g(bmp.get());
+        g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetCompositingMode(CompositingModeSourceOver);
+        g.Clear(Color(0, 0, 0, 0));
+
+        if (roundR > 0) {
+            GraphicsPath clip;
+            int d = roundR * 2;
+            clip.AddArc(0, 0, d, d, 180, 90);
+            clip.AddArc(w - d, 0, d, d, 270, 90);
+            clip.AddArc(w - d, h - d, d, d, 0, 90);
+            clip.AddArc(0, h - d, d, d, 90, 90);
+            clip.CloseFigure();
+            g.SetClip(&clip, CombineModeReplace);
+        }
+
+        int iw = (int)src->GetWidth();
+        int ih = (int)src->GetHeight();
+        float targetAspect = (float)w / (float)h;
+        float srcAspect = (float)iw / (float)ih;
+        int sx = 0, sy = 0, sw = iw, sh = ih;
+        if (srcAspect > targetAspect) {
+            sw = (int)(ih * targetAspect);
+            sx = (iw - sw) / 2;
+        } else {
+            sh = (int)(iw / targetAspect);
+            sy = (ih - sh) / 2;
+        }
+        g.DrawImage(src, Rect(0, 0, w, h), sx, sy, sw, sh, UnitPixel);
+        return bmp;
+    }
+
+    static std::unique_ptr<Gdiplus::Bitmap> makeGlowBitmap(int size) {
+        auto bmp = std::make_unique<Gdiplus::Bitmap>(size, size, PixelFormat32bppPARGB);
+        Graphics g(bmp.get());
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.Clear(Color(0, 0, 0, 0));
+        GraphicsPath path;
+        path.AddEllipse(0, 0, size, size);
+        PathGradientBrush pgb(&path);
+        pgb.SetCenterColor(Color(80, 255, 204, 124));
+        Color surround(0, 255, 204, 124);
+        int cnt = 1;
+        pgb.SetSurroundColors(&surround, &cnt);
+        g.FillPath(&pgb, &path);
+        return bmp;
+    }
+
+    static std::unique_ptr<Gdiplus::Bitmap> makeSpriteBitmap(Gdiplus::Image* src, int w, int h, bool flipX, bool dimmed) {
+        if (!src || w <= 0 || h <= 0) return nullptr;
+        auto bmp = std::make_unique<Gdiplus::Bitmap>(w, h, PixelFormat32bppPARGB);
+        Graphics g(bmp.get());
+        g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        g.SetCompositingMode(CompositingModeSourceOver);
+        g.Clear(Color(0, 0, 0, 0));
+
+        ImageAttributes attr;
+        if (dimmed) {
+            ColorMatrix cm = {
+                0.50f, 0.0f,  0.0f,  0.0f, 0.0f,
+                0.0f,  0.50f, 0.0f,  0.0f, 0.0f,
+                0.0f,  0.0f,  0.54f, 0.0f, 0.0f,
+                0.0f,  0.0f,  0.0f,  0.86f, 0.0f,
+                0.0f,  0.0f,  0.0f,  0.0f, 1.0f
+            };
+            attr.SetColorMatrix(&cm, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
+        }
+
+        int iw = (int)src->GetWidth();
+        int ih = (int)src->GetHeight();
+        if (flipX) {
+            Point pts[3] = { Point(w, 0), Point(0, 0), Point(w, h) };
+            g.DrawImage(src, pts, 3, 0, 0, iw, ih, UnitPixel, dimmed ? &attr : NULL);
+        } else {
+            g.DrawImage(src, Rect(0, 0, w, h), 0, 0, iw, ih, UnitPixel, dimmed ? &attr : NULL);
+        }
+        return bmp;
+    }
+
+    Gdiplus::Bitmap* getCachedSprite(CharacterId id, YakumoExpression expr, bool flipX, bool dimmed, int charH) {
+        Image* src = getCharacterImage(id, expr);
+        if (!src) return nullptr;
+        uint64_t key = ((uint64_t)id << 40) | ((uint64_t)expr << 32) | ((uint64_t)charH << 8) |
+                       (flipX ? 2ULL : 0ULL) | (dimmed ? 1ULL : 0ULL);
+        auto it = spriteCache.find(key);
+        if (it != spriteCache.end()) return it->second.get();
+
+        int charW = (int)(charH * ((float)src->GetWidth() / (float)src->GetHeight()));
+        auto bmp = makeSpriteBitmap(src, charW, charH, flipX, dimmed);
+        Gdiplus::Bitmap* raw = bmp.get();
+        spriteCache.emplace(key, std::move(bmp));
+        return raw;
+    }
+
+    Gdiplus::Bitmap* getCachedPortrait(const std::wstring& id, int w, int h) {
+        auto it = portraitCache.find(id);
+        if (it != portraitCache.end()) return it->second.get();
+        Image* src = getProfilePortrait(id);
+        if (!src) return nullptr;
+        auto bmp = makeSpriteBitmap(src, w, h, false, false);
+        Gdiplus::Bitmap* raw = bmp.get();
+        portraitCache.emplace(id, std::move(bmp));
+        return raw;
     }
 
     void loadImages() {
@@ -182,12 +306,30 @@ public:
             return nullptr;
         };
 
-        imgBgStudy = loadFirstValid({ L"assets/backgrounds/bg_study.png", L"backgrounds/bg_study.png" });
-        imgBgOffice = loadFirstValid({ L"assets/backgrounds/bg_office.png", L"backgrounds/bg_office.png" });
-        imgBgMansionGate = loadFirstValid({ L"assets/backgrounds/bg_mansion_gate.png", L"backgrounds/bg_mansion_gate.png" });
-        imgBgCrimeScene = loadFirstValid({ L"assets/backgrounds/bg_crime_scene.png", L"backgrounds/bg_crime_scene.png" });
-        imgBgPortraitZoom = loadFirstValid({ L"assets/backgrounds/bg_portrait_zoom.png", L"backgrounds/bg_portrait_zoom.png" });
-        imgBgWindowZoom = loadFirstValid({ L"assets/backgrounds/bg_window_zoom.png", L"backgrounds/bg_window_zoom.png" });
+        auto rawStudy    = loadFirstValid({ L"assets/backgrounds/bg_study.png", L"backgrounds/bg_study.png" });
+        auto rawOffice   = loadFirstValid({ L"assets/backgrounds/bg_office.png", L"backgrounds/bg_office.png" });
+        auto rawGate     = loadFirstValid({ L"assets/backgrounds/bg_mansion_gate.png", L"backgrounds/bg_mansion_gate.png" });
+        auto rawCrime    = loadFirstValid({ L"assets/backgrounds/bg_crime_scene.png", L"backgrounds/bg_crime_scene.png" });
+        auto rawPortrait = loadFirstValid({ L"assets/backgrounds/bg_portrait_zoom.png", L"backgrounds/bg_portrait_zoom.png" });
+        auto rawWindow   = loadFirstValid({ L"assets/backgrounds/bg_window_zoom.png", L"backgrounds/bg_window_zoom.png" });
+
+        // 1280x720 풀블리드 배경 사전 캐시 (매 프레임 리샘플링 제거)
+        imgBgStudy        = makeCoverBitmap(rawStudy.get(), VIEW_W, VIEW_H);
+        imgBgOffice       = makeCoverBitmap(rawOffice.get(), VIEW_W, VIEW_H);
+        imgBgMansionGate  = makeCoverBitmap(rawGate.get(), VIEW_W, VIEW_H);
+        imgBgCrimeScene   = makeCoverBitmap(rawCrime.get(), VIEW_W, VIEW_H);
+        imgBgPortraitZoom = makeCoverBitmap(rawPortrait.get(), VIEW_W, VIEW_H);
+        imgBgWindowZoom   = makeCoverBitmap(rawWindow.get(), VIEW_W, VIEW_H);
+
+        // 104x62 저택 이동 썸네일 사전 캐시
+        thumbStudy       = makeCoverBitmap(rawStudy.get(), 104, 62, 6);
+        thumbOffice      = makeCoverBitmap(rawOffice.get(), 104, 62, 6);
+        thumbMansionGate = makeCoverBitmap(rawGate.get(), 104, 62, 6);
+        thumbCrimeScene  = makeCoverBitmap(rawCrime.get(), 104, 62, 6);
+        thumbWindowZoom  = makeCoverBitmap(rawWindow.get(), 104, 62, 6);
+
+        // 따뜻한 글로우 텍스처 1회 생성
+        imgWarmGlow = makeGlowBitmap(460);
 
         imgLucienIdle = loadFirstValid({ L"assets/characters/lucien/idle.png", L"characters/lucien/idle.png" });
         imgLucienThinking = loadFirstValid({ L"assets/characters/lucien/thinking.png", L"characters/lucien/thinking.png" });
@@ -200,6 +342,20 @@ public:
         imgValeria = loadFirstValid({ L"assets/characters/valeria/default.png", L"characters/valeria/default.png" });
         imgProtagonist = loadFirstValid({ L"assets/characters/protagonist/default.png", L"characters/protagonist/default.png" });
         imgVictoria = loadFirstValid({ L"assets/characters/victoria/default.png", L"characters/victoria/default.png" });
+    }
+
+    void releaseGpuResources() {
+        spriteCache.clear();
+        portraitCache.clear();
+        imgWarmGlow.reset();
+        imgBgStudy.reset(); imgBgOffice.reset(); imgBgMansionGate.reset();
+        imgBgCrimeScene.reset(); imgBgPortraitZoom.reset(); imgBgWindowZoom.reset();
+        thumbStudy.reset(); thumbOffice.reset(); thumbMansionGate.reset();
+        thumbCrimeScene.reset(); thumbWindowZoom.reset();
+        imgLucienIdle.reset(); imgLucienThinking.reset(); imgLucienSmug.reset();
+        imgLucienShocked.reset(); imgLucienObjection.reset();
+        imgWilliam.reset(); imgKeller.reset(); imgValeria.reset();
+        imgProtagonist.reset(); imgVictoria.reset();
     }
 
     void initDatabase() {
@@ -319,7 +475,7 @@ public:
         return BG_STUDY;
     }
 
-    Gdiplus::Image* getBgImageByKey(SceneBg key) const {
+    Gdiplus::Bitmap* getBgImageByKey(SceneBg key) const {
         switch (key) {
         case BG_OFFICE: return imgBgOffice ? imgBgOffice.get() : imgBgStudy.get();
         case BG_MANSION_GATE: return imgBgMansionGate ? imgBgMansionGate.get() : imgBgStudy.get();
@@ -340,7 +496,7 @@ public:
         }
     }
 
-    void showNotice(const std::wstring& title, const std::wstring& name, bool isProfile = false, int timer = 150) {
+    void showNotice(const std::wstring& title, const std::wstring& name, bool isProfile = false, int timer = 78) {
         notice.active = true;
         notice.timer = timer;
         noticeMaxTimer = timer;
@@ -985,6 +1141,7 @@ public:
     }
 
     void startAfternoonDeduction() {
+        warmupAiModel();
         currentLocation = LOC_RECEPTION;
         explicitBg = BG_STUDY;
         startSequence(getAfternoonDeductionIntroSequence(), [this]() {
@@ -1451,23 +1608,42 @@ std::wstring getSpeakerNameOfChar(CharacterId id) {
 
 void drawCharacterPortrait(Graphics& g, CharacterId id, YakumoExpression expr, bool onLeft, float focus, bool tightForChoices) {
     if (id == CHAR_NONE) return;
-    Image* img = g_game.getCharacterImage(id, expr);
-    if (!img) return;
 
     int charH = tightForChoices ? 500 : 540;
-    int charW = (int)(charH * ((float)img->GetWidth() / (float)img->GetHeight()));
+    bool flipX = (id == CHAR_LUCIEN) ? !onLeft : onLeft;
+
+    Bitmap* bright = g_game.getCachedSprite(id, expr, flipX, false, charH);
+    if (!bright) return;
+
+    int charW = (int)bright->GetWidth();
     int lift = (int)(-10.0f * focus);
     int margin = tightForChoices ? 24 : 58;
     int x = onLeft ? margin : (VIEW_W - margin - charW);
     int y = VIEW_H - charH + 30 + lift;
 
-    if (focus > 0.35f) {
-        drawRadialGlow(g, x + charW / 2, y + charH / 3, charW / 2 + 40, charH / 2,
-            Color((BYTE)(48 * focus), 255, 206, 128));
+    if (focus > 0.35f && g_game.imgWarmGlow) {
+        g.DrawImage(g_game.imgWarmGlow.get(), x + charW / 2 - 230, y + charH / 3 - 230);
     }
 
-    bool flipX = (id == CHAR_LUCIEN) ? !onLeft : onLeft;
-    drawSpriteFocused(g, img, x, y, charW, charH, flipX, focus);
+    if (focus >= 0.98f) {
+        g.DrawImage(bright, x, y);
+    } else if (focus <= 0.02f) {
+        Bitmap* dim = g_game.getCachedSprite(id, expr, flipX, true, charH);
+        g.DrawImage(dim ? dim : bright, x, y);
+    } else {
+        Bitmap* dim = g_game.getCachedSprite(id, expr, flipX, true, charH);
+        if (dim) g.DrawImage(dim, x, y);
+        ImageAttributes attr;
+        ColorMatrix cm = {
+            1, 0, 0, 0, 0,
+            0, 1, 0, 0, 0,
+            0, 0, 1, 0, 0,
+            0, 0, 0, focus, 0,
+            0, 0, 0, 0, 1
+        };
+        attr.SetColorMatrix(&cm, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
+        g.DrawImage(bright, Rect(x, y, charW, charH), 0, 0, charW, charH, UnitPixel, &attr);
+    }
 }
 
 // ============================================================================
@@ -1596,7 +1772,8 @@ LRESULT CALLBACK DeductionEditSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, L
 // Screen Renderers
 // ============================================================================
 void renderTitleScreen(Graphics& g) {
-    drawImageCover(g, g_game.imgBgOffice.get(), 0, 0, VIEW_W, VIEW_H, 1.0f);
+    // 배경 + 사전 캐시된 1280x720 비트맵 1:1 고속 복사
+    if (g_game.imgBgOffice) g.DrawImage(g_game.imgBgOffice.get(), 0, 0);
 
     // 좌측 텍스트 영역을 선명하게 띄우는 다단계 비네트
     LinearGradientBrush leftGrad(Point(0, 0), Point(760, 0), Color(246, 10, 8, 13), Color(40, 10, 8, 13));
@@ -1606,15 +1783,15 @@ void renderTitleScreen(Graphics& g) {
     LinearGradientBrush topGrad(Point(0, 0), Point(0, 90), Color(120, 8, 7, 11), Color(0, 8, 7, 11));
     g.FillRectangle(&topGrad, 0, 0, VIEW_W, 90);
 
-    // 루시엔 뒤 따뜻한 램프 글로우 + 자연스러운 원본 방향(찻잔이 안쪽을 향함)
-    Image* lucien = g_game.getCharacterImage(CHAR_LUCIEN, EXPR_SMUG);
+    // 루시엔 뒤 따뜻한 램프 글로우 + 캐시된 스프라이트 (찻잔이 안쪽을 향함)
+    Bitmap* lucien = g_game.getCachedSprite(CHAR_LUCIEN, EXPR_SMUG, false, false, 640);
     if (lucien) {
-        int ch = 640;
-        int cw = (int)(ch * ((float)lucien->GetWidth() / (float)lucien->GetHeight()));
+        int cw = (int)lucien->GetWidth();
+        int ch = (int)lucien->GetHeight();
         int lx = VIEW_W - cw - 62;
         int ly = VIEW_H - ch + 28;
-        drawRadialGlow(g, lx + cw / 2, ly + 220, 280, 290, Color(78, 255, 198, 118));
-        drawSpriteFocused(g, lucien, lx, ly, cw, ch, false, 1.0f);
+        if (g_game.imgWarmGlow) g.DrawImage(g_game.imgWarmGlow.get(), lx + cw / 2 - 230, ly + 220 - 230);
+        g.DrawImage(lucien, lx, ly);
     }
 
     // 타이틀 로고 락업
@@ -2117,12 +2294,12 @@ void renderCourtRecordModal(Graphics& g) {
             int textX = dx + 28;
             int sepY = dy + 124;
             if (isProf) {
-                Image* port = g_game.getProfilePortrait(g_game.profiles[g_game.selectedRecordIndex].id);
+                Bitmap* port = g_game.getCachedPortrait(g_game.profiles[g_game.selectedRecordIndex].id, 128, 174);
                 if (port) {
                     int pw = 136, ph = 182;
                     fillRoundRectGrad(g, dx + 24, dy + 24, pw, ph, 8, Color(230, 44, 34, 42), Color(230, 20, 16, 24));
                     drawRoundRectBorder(g, dx + 24, dy + 24, pw, ph, 8, Theme::BrassMid(), 1.2f);
-                    drawSpriteFocused(g, port, dx + 28, dy + 28, pw - 8, ph - 8, false, 1.0f);
+                    g.DrawImage(port, dx + 28, dy + 28);
                     textX = dx + 178;
                     sepY = dy + 224;
                 }
@@ -2189,23 +2366,23 @@ void renderManorNavModal(Graphics& g) {
         { L"1", L"응접실", L"루시엔이 사건 파일과 용의자들의 관계를 검토 중인 곳",
             (g_game.currentLocation == LOC_RECEPTION) ? L"현재 위치" : (recAll ? L"✓ 탐문 완료" : L"조사 가능"),
             (g_game.currentLocation == LOC_RECEPTION) ? Theme::BrassLight() : (recAll ? Theme::Emerald() : Color(255, 168, 206, 240)),
-            g_game.imgBgStudy.get(), g_game.currentLocation == LOC_RECEPTION, false },
+            g_game.thumbStudy.get(), g_game.currentLocation == LOC_RECEPTION, false },
         { L"2", L"아서 각하의 서재", L"초상화, 마스킹 테이프, 출입문, 창문 등 현장 단서 조사",
             (g_game.currentLocation == LOC_STUDY) ? L"현재 위치" : (stdAll ? L"✓ 조사 완료" : L"조사 가능"),
             (g_game.currentLocation == LOC_STUDY) ? Theme::BrassLight() : (stdAll ? Theme::Emerald() : Color(255, 168, 206, 240)),
-            g_game.imgBgCrimeScene.get(), g_game.currentLocation == LOC_STUDY, false },
+            g_game.thumbCrimeScene.get(), g_game.currentLocation == LOC_STUDY, false },
         { L"3", L"정원", L"조각상 뒤에서 울고 있는 빅토리아 양을 만날 수 있는 곳",
             g_game.visitedGarden ? L"✓ 방문 완료" : L"NEW",
             g_game.visitedGarden ? Theme::Emerald() : Theme::Amber(),
-            g_game.imgBgWindowZoom.get(), false, false },
+            g_game.thumbWindowZoom.get(), false, false },
         { L"4", L"하인들의 침소", L"하녀장 발레리아에게 사건 당시 상황과 증언을 듣는 곳",
             (g_game.currentLocation == LOC_SERVANTS) ? L"현재 위치" : (srvAll ? L"✓ 탐문 완료" : (g_game.visitedServants ? L"조사 가능" : L"NEW")),
             (g_game.currentLocation == LOC_SERVANTS) ? Theme::BrassLight() : (srvAll ? Theme::Emerald() : Theme::Amber()),
-            g_game.imgBgMansionGate.get(), g_game.currentLocation == LOC_SERVANTS, false },
+            g_game.thumbMansionGate.get(), g_game.currentLocation == LOC_SERVANTS, false },
         { L"5", L"오후 5시 AI 추리 세션", L"수집한 단서를 바탕으로 루시엔과 3가지 핵심 모순을 추리",
             g_game.discussedChamberlain ? L"추리 가능" : L"잠김",
             g_game.discussedChamberlain ? Theme::BrassLight() : Theme::Muted(),
-            g_game.imgBgOffice.get(), false, !g_game.discussedChamberlain }
+            g_game.thumbOffice.get(), false, !g_game.discussedChamberlain }
     };
 
     Gdiplus::Font fKey(L"Georgia", 13, FontStyleBold, UnitPixel);
@@ -2223,10 +2400,10 @@ void renderManorNavModal(Graphics& g) {
         fillRoundRectGrad(g, cx, cy, cw, ch, 9, topC, botC);
         drawRoundRectBorder(g, cx, cy, cw, ch, 9, bdr, (cards[i].isCurrent || hov) ? 1.5f : 1.0f);
 
-        // 장소 썸네일
+        // 사전 캐시된 104x62 라운드 썸네일 (1:1 고속 복사)
         int tx = cx + 12, ty = cy + 11, tw = 104, th = 62;
         if (cards[i].thumb) {
-            drawImageCoverRounded(g, cards[i].thumb, tx, ty, tw, th, 6);
+            g.DrawImage(cards[i].thumb, tx, ty);
             if (cards[i].locked) fillRoundRect(g, tx, ty, tw, th, 6, Color(150, 10, 10, 14));
         } else {
             fillRoundRect(g, tx, ty, tw, th, 6, Color(200, 22, 18, 26));
@@ -2324,7 +2501,7 @@ void renderBacklogModal(Graphics& g) {
 }
 
 void renderDay1CompleteScreen(Graphics& g) {
-    drawImageCover(g, g_game.imgBgMansionGate.get(), 0, 0, VIEW_W, VIEW_H, 1.0f);
+    if (g_game.imgBgMansionGate) g.DrawImage(g_game.imgBgMansionGate.get(), 0, 0);
     SolidBrush dim(Color(192, 8, 8, 12));
     g.FillRectangle(&dim, 0, 0, VIEW_W, VIEW_H);
 
@@ -2371,10 +2548,10 @@ void renderToast(Graphics& g) {
     }
 
     float alphaF = 1.0f;
-    if (g_game.notice.timer < 28) alphaF = (float)g_game.notice.timer / 28.0f;
+    if (g_game.notice.timer < 14) alphaF = (float)g_game.notice.timer / 14.0f;
     float slideIn = 1.0f;
     int elapsed = g_game.noticeMaxTimer - g_game.notice.timer;
-    if (elapsed < 12) slideIn = (float)elapsed / 12.0f;
+    if (elapsed < 6) slideIn = (float)elapsed / 6.0f;
     tx += (int)((1.0f - slideIn) * 26.0f);
     alphaF *= slideIn;
 
@@ -2394,16 +2571,69 @@ void renderToast(Graphics& g) {
 }
 
 // ============================================================================
+// Persistent 32-bit DIBSection Backbuffer (할당·해제 0회 + 고속 BitBlt)
+// ============================================================================
+struct BackBuffer {
+    HDC memDC = NULL;
+    HBITMAP dib = NULL;
+    HBITMAP oldBmp = NULL;
+    void* bits = nullptr;
+    std::unique_ptr<Bitmap> gdiBmp;
+    int w = 0, h = 0;
+
+    bool ensure(HDC refDC, int width, int height) {
+        if (memDC && dib && gdiBmp && w == width && h == height) return true;
+        release();
+        BITMAPINFO bmi = {};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = width;
+        bmi.bmiHeader.biHeight = -height;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        memDC = CreateCompatibleDC(refDC);
+        if (!memDC) return false;
+        dib = CreateDIBSection(refDC, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+        if (!dib || !bits) { release(); return false; }
+        oldBmp = (HBITMAP)SelectObject(memDC, dib);
+        gdiBmp = std::make_unique<Bitmap>(width, height, width * 4, PixelFormat32bppPARGB, (BYTE*)bits);
+        w = width;
+        h = height;
+        return true;
+    }
+
+    void release() {
+        gdiBmp.reset();
+        if (memDC) {
+            if (oldBmp) SelectObject(memDC, oldBmp);
+            if (dib) DeleteObject(dib);
+            DeleteDC(memDC);
+        }
+        memDC = NULL;
+        dib = NULL;
+        oldBmp = NULL;
+        bits = nullptr;
+        w = 0;
+        h = 0;
+    }
+};
+
+static BackBuffer g_backBuf;
+
+// ============================================================================
 // Window Procedure
 // ============================================================================
 LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
+    case WM_ERASEBKGND:
+        return 1;
     case WM_CREATE: {
         g_hMainWindow = hWnd;
         enableDarkTitleBar(hWnd);
         g_audio.init();
         g_audio.playBgm(L"assets/music/Before_the_City_Wakes.mp3");
-        SetTimer(hWnd, 1, 16, NULL);
+        SetTimer(hWnd, 1, 33, NULL); // ~30 FPS (유휴 시 0~2.5 Hz)
 
         g_hwndDeductionEdit = CreateWindowExW(
             0, L"EDIT", L"",
@@ -2425,7 +2655,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         g_oldEditProc = (WNDPROC)SetWindowLongPtr(g_hwndDeductionEdit, GWLP_WNDPROC, (LONG_PTR)DeductionEditSubclassProc);
         ShowWindow(g_hwndDeductionEdit, SW_HIDE);
 
-        warmupAiModel();
+        probeOllamaAsync();
         break;
     }
     case WM_CTLCOLOREDIT: {
@@ -2475,35 +2705,35 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
         bool redraw = false;
         g_game.animTick++;
 
-        // 부드러운 화자 포커스 보간
+        // 부드러운 화자 포커스 보간 (~30 FPS 기준 빠른 응답)
         float targetL = (g_game.curLeftChar != CHAR_NONE && g_game.curActiveChar == g_game.curLeftChar) ? 1.0f : 0.0f;
         float targetR = (g_game.curRightChar != CHAR_NONE && g_game.curActiveChar == g_game.curRightChar) ? 1.0f : 0.0f;
-        if (fabsf(g_game.leftFocus - targetL) > 0.01f) {
-            g_game.leftFocus += (targetL - g_game.leftFocus) * 0.22f;
+        if (fabsf(g_game.leftFocus - targetL) > 0.04f) {
+            g_game.leftFocus += (targetL - g_game.leftFocus) * 0.36f;
             redraw = true;
-        } else {
+        } else if (g_game.leftFocus != targetL) {
             g_game.leftFocus = targetL;
-        }
-        if (fabsf(g_game.rightFocus - targetR) > 0.01f) {
-            g_game.rightFocus += (targetR - g_game.rightFocus) * 0.22f;
             redraw = true;
-        } else {
+        }
+        if (fabsf(g_game.rightFocus - targetR) > 0.04f) {
+            g_game.rightFocus += (targetR - g_game.rightFocus) * 0.36f;
+            redraw = true;
+        } else if (g_game.rightFocus != targetR) {
             g_game.rightFocus = targetR;
+            redraw = true;
         }
 
         if (g_game.bgFadeAlpha < 1.0f) {
-            g_game.bgFadeAlpha += 0.08f;
+            g_game.bgFadeAlpha += 0.16f;
             if (g_game.bgFadeAlpha > 1.0f) g_game.bgFadeAlpha = 1.0f;
             redraw = true;
         }
         if (g_game.isTyping) {
-            g_game.typingTick++;
-            if (g_game.typingTick % 2 == 0) {
-                g_game.updateTyping();
-                redraw = true;
-            }
-        } else if (g_game.currentMode == MODE_OPENING_SCRIPT || g_game.currentMode == MODE_ACTIVE_SEQUENCE) {
+            g_game.updateTyping();
             redraw = true;
+        } else if (g_game.currentMode == MODE_OPENING_SCRIPT || g_game.currentMode == MODE_ACTIVE_SEQUENCE) {
+            // 유휴 시 전체 60fps 리드로우 방지: ▼ 깜빡임만 ~2.5Hz로 가볍게 갱신
+            if (g_game.animTick % 12 == 0) redraw = true;
         }
         if (g_game.notice.active) {
             g_game.notice.timer--;
@@ -2880,15 +3110,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             break;
         }
 
-        // 32-bit GDI+ PARGB 오프스크린 버퍼 (알파 합성 시 흰 점/스페클 완전 방지)
+        // 영구 32-bit DIBSection PARGB 백버퍼 (매 프레임 메모리 할당 0회 + 고속 BitBlt)
+        if (!g_backBuf.ensure(hdc, width, height)) {
+            EndPaint(hWnd, &ps);
+            break;
+        }
+
         {
-            Bitmap backBmp(width, height, PixelFormat32bppPARGB);
-            Graphics g(&backBmp);
+            Graphics g(g_backBuf.gdiBmp.get());
             g.SetSmoothingMode(SmoothingModeAntiAlias);
-            g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            g.SetInterpolationMode(InterpolationModeNearestNeighbor); // 1:1 사전 캐시 비트맵 고속 복사
             g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
             g.SetCompositingMode(CompositingModeSourceOver);
-            g.SetCompositingQuality(CompositingQualityHighQuality);
+            g.SetCompositingQuality(CompositingQualityHighSpeed);
             g.Clear(Color(255, 14, 12, 16));
 
             InterMode effMode = g_game.getEffectiveMode();
@@ -2897,15 +3131,26 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             } else if (effMode == MODE_DAY1_COMPLETE && g_game.currentMode == MODE_DAY1_COMPLETE) {
                 renderDay1CompleteScreen(g);
             } else {
-                // 배경 + 부드러운 크로스페이드
+                // 배경 + 부드러운 크로스페이드 (1280x720 1:1 고속 복사)
                 g_game.notifyBgCheck();
-                Image* curBg = g_game.getBgImageByKey(g_game.lastDrawnBgKey);
+                Bitmap* curBg = g_game.getBgImageByKey(g_game.lastDrawnBgKey);
                 if (g_game.bgFadeAlpha < 1.0f) {
-                    Image* prevBg = g_game.getBgImageByKey(g_game.fadeFromBgKey);
-                    drawImageCover(g, prevBg, 0, 0, VIEW_W, VIEW_H, 1.0f);
-                    drawImageCover(g, curBg, 0, 0, VIEW_W, VIEW_H, g_game.bgFadeAlpha);
+                    Bitmap* prevBg = g_game.getBgImageByKey(g_game.fadeFromBgKey);
+                    if (prevBg) g.DrawImage(prevBg, 0, 0);
+                    if (curBg) {
+                        ImageAttributes attr;
+                        ColorMatrix cm = {
+                            1, 0, 0, 0, 0,
+                            0, 1, 0, 0, 0,
+                            0, 0, 1, 0, 0,
+                            0, 0, 0, g_game.bgFadeAlpha, 0,
+                            0, 0, 0, 0, 1
+                        };
+                        attr.SetColorMatrix(&cm, ColorMatrixFlagsDefault, ColorAdjustTypeBitmap);
+                        g.DrawImage(curBg, Rect(0, 0, VIEW_W, VIEW_H), 0, 0, VIEW_W, VIEW_H, UnitPixel, &attr);
+                    }
                 } else {
-                    drawImageCover(g, curBg, 0, 0, VIEW_W, VIEW_H, 1.0f);
+                    if (curBg) g.DrawImage(curBg, 0, 0);
                 }
 
                 // 하단 가독성 그라데이션 스크림
@@ -2954,16 +3199,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
 
             renderToast(g);
-
-            // 완성된 32bppPARGB 프레임을 hdc로 한 번에 전송
-            Graphics screen(hdc);
-            screen.SetCompositingMode(CompositingModeSourceCopy);
-            screen.DrawImage(&backBmp, 0, 0, width, height);
         }
+
+        BitBlt(hdc, 0, 0, width, height, g_backBuf.memDC, 0, 0, SRCCOPY);
         EndPaint(hWnd, &ps);
         break;
     }
     case WM_DESTROY: {
+        g_backBuf.release();
+        g_game.releaseGpuResources();
         unloadAiModel(getAiModelName());
         g_audio.cleanup();
         PostQuitMessage(0);
@@ -3019,7 +3263,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     );
 
     if (!hWnd) {
-        GdiplusShutdown(gdiplusToken);
+        // GDI+ Font 캐시는 render 함수마다 생성하지 않고, 현재 코드는 g_game 리소스를 GdiplusShutdown 전에 해제
+    g_backBuf.release();
+    g_game.releaseGpuResources();
+    GdiplusShutdown(gdiplusToken);
         return 0;
     }
 
@@ -3033,6 +3280,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         DispatchMessage(&msg);
     }
 
+    // GDI+ Font 캐시는 render 함수마다 생성하지 않고, 현재 코드는 g_game 리소스를 GdiplusShutdown 전에 해제
+    g_backBuf.release();
+    g_game.releaseGpuResources();
     GdiplusShutdown(gdiplusToken);
     return 0;
 }

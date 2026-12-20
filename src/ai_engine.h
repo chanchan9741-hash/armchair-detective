@@ -15,6 +15,7 @@ int getAiPort();
 bool isOllamaAvailable();
 bool queryOllama(const std::wstring& prompt, std::wstring& outThinking, std::wstring& outResponse, const std::string& modelName = "", const std::wstring& systemPrompt = L"");
 bool ensureOllamaRunning();
+void probeOllamaAsync();
 void warmupAiModel(const std::string& modelName = "");
 void unloadAiModel(const std::string& modelName = "");
 void evaluateDeductionAsync(HWND hWnd, int step, const std::wstring& userInput);

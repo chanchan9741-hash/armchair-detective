@@ -339,6 +339,13 @@ bool queryOllama(const std::wstring& prompt, std::wstring& outThinking, std::wst
 // Model Pre-warming & Cleanup
 // ============================================================================
 
+void probeOllamaAsync() {
+    std::thread([]() {
+        bool ok = isOllamaReachable();
+        logAiDeduction(ok ? "시작 점검: Ollama 서버 연결됨" : "시작 점검: Ollama 미연결 (내장 논리 엔진 대기)");
+    }).detach();
+}
+
 void warmupAiModel(const std::string& modelName) {
     std::string m = modelName.empty() ? getAiModelName() : modelName;
     std::thread([m]() {
