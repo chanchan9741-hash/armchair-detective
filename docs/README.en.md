@@ -36,7 +36,7 @@ On a rain-slicked afternoon on Silvius Street, armchair detective **Lucien** and
 | **Project Type** | Native C++20 visual novel mystery game (local LLM + offline dual deduction engine) |
 | **Codebase Scale** | **11 C++20 source/header files · ~6,030 LoC** (**0** third-party libraries, single static executable) |
 | **Core Systems** | Custom Win32/GDI+ rendering pipeline · WinHTTP local LLM client & JSON parser · Live 3-language i18n · State machine & Save/Load |
-| **Performance** | **846ms** startup · **0.78%** title idle CPU · **2.34%** dialogue idle CPU |
+| **Performance** | Dialogue idle CPU **88.02% → 1.04%** *(−98.8%, ~85× lower)* · RAM **80.7 MB** *(+5.3 MB cache)* · Window launch **< 1s** *(990ms measured)* |
 | **Environment** | Windows 10/11 · MinGW-w64 (`g++` C++20) / MSVC + CMake 3.20+ |
 
 ### Gameplay Loop
@@ -109,37 +109,39 @@ flowchart LR
 
 ## Core Engineering & Troubleshooting (STAR)
 
-### Before / After Impact Summary
+### Before / After Measured Impact (`ca39924` vs `HEAD`)
 
-| Area | Before | After | Key Technique |
+| Area | Before (`ca39924`) | After (`HEAD`, post-`90f08a6`) | Key Technique |
 | :--- | :--- | :--- | :--- |
-| **Cold Startup** | ~4.2s (eager 5 GB LLM warmup + raw decode) | **846ms** *(~80% faster)* | 800ms lightweight HTTP probe + lazy 5:00 PM warmup |
-| **Title Idle CPU** | ~20% (fixed 60 FPS full-scene redraw) | **0.78%** *(~96% lower)* | `33ms` timer + 0 Hz idle throttling |
-| **Dialogue Idle CPU** | ~18% (per-frame bicubic resampling) | **2.34%** *(~87% lower)* | `PixelFormat32bppPARGB` pre-scale cache + persistent DIB backbuffer |
+| **Dialogue Idle CPU (1 core)** | **88.02%** | **1.04%** *(−98.8% · ~85× lower)* | `PixelFormat32bppPARGB` pre-scale cache + idle throttling |
+| **Working Set RAM** | **75.4 MB** | **80.7 MB** *(+5.3 MB cache trade-off)* | Pre-scaled `1280×720` BGs · `104×62` thumbs · persistent DIB |
+| **Timer / Idle Redraw Rate** | `SetTimer(..., 16)` (60 FPS unconditional redraw) | **`SetTimer(..., 33)`** (~30 FPS · 0–2.5 Hz idle) | Eliminates redundant full-scene repaints |
+| **Startup Ollama Handling** | `warmupAiModel()` (eager 5 GB model call on launch) | **`probeOllamaAsync()`** (800ms probe + lazy warmup · launch **990ms**) | Defers model warmup to 5:00 PM deduction session |
 | **Deduction Reliability** | Unplayable without Ollama · UI freeze on sync calls | **100% offline completion · 0 UI freezes** | `std::thread` + `PostMessage` + built-in causal-logic fallback |
-| **Rendering Fidelity** | White speckles on translucent modals · white titlebar | **0 pixel artifacts · dark titlebar** | Unified `CreateDIBSection` 32bpp PARGB + dynamic `dwmapi.dll` |
-| **Deps & Localization** | Hardcoded single language · external lib risk | **0 third-party deps · live KO/EN/JA switch** | Native WinHTTP/JSON parser · isolated language modules |
+| **Rendering & Localization** | Alpha speckles · white titlebar · single language | **0 artifacts · dark titlebar · live KO/EN/JA switch** | Unified `CreateDIBSection` 32bpp PARGB + isolated language modules |
+
+> *Benchmarks were captured on the same machine using an identical 3-second PowerShell measurement comparing a compiled build of commit `ca39924` (pre-optimization) against `HEAD`.*
 
 ---
 
 ### 1. Eliminating GDI+ Real-Time Resampling Bottlenecks & Input Lag
-> Files: [`src/main.cpp`](../src/main.cpp) · [`src/ai_engine.cpp`](../src/ai_engine.cpp)
+> Commit: `90f08a6` *(3 files, +336 / −78)* · Files: [`src/main.cpp`](../src/main.cpp) · [`src/ai_engine.cpp`](../src/ai_engine.cpp)
 
-- **Situation**: Real-time bicubic resampling of 2–3 MB PNGs every frame, combined with a fixed 60 FPS (`16ms`) timer redrawing idle screens, pushed CPU usage near ~20% and caused noticeable mouse/keyboard lag. Eagerly warming a 5 GB LLM at launch further delayed the title screen past 4 seconds.
-- **Task**: Eliminate perceived input lag on pure Win32 + GDI+ without migrating to Direct2D/SDL2, keeping idle CPU below 3% and startup under 1 second.
+- **Situation**: At commit `ca39924`, every frame performed live bicubic + `ColorMatrix` resampling of `1536×1024` (2.1–2.7 MB) backgrounds and `896×1200` character sprites, while `SetTimer(..., 16)` (60 FPS) unconditionally redrew idle dialogue screens—pegging **single-core CPU at 88.02%** and causing severe input lag. Eagerly calling `warmupAiModel()` on launch also triggered a 5 GB LLM request during startup.
+- **Task**: Eliminate idle CPU saturation and input lag on pure Win32 + GDI+ without migrating to Direct2D/SDL2, keeping cold window startup under 1 second.
 - **Action**:
-  - *Trade-off*: Kept GDI+ instead of migrating engines to preserve single-`.exe` deployment and existing rendering code.
-  1. **Pre-scaled and cached** backgrounds (1280×720), character sprites, manor thumbnails (104×62), and radial glows as `PixelFormat32bppPARGB` at load time.
-  2. Replaced per-paint buffer reallocation with a persistent **32-bit DIB backbuffer (`CreateDIBSection` + `BitBlt`)**.
-  3. Tuned the frame timer to `33ms` (~30 FPS) and applied **idle throttling** (0 Hz on title, ~2.5 Hz in dialogue when no animation/typing/fade is active).
-  4. Replaced eager launch warmup with an **800ms lightweight HTTP probe (`probeOllamaAsync`)**, deferring `warmupAiModel` until entering the 5:00 PM deduction session (**lazy warmup**).
-- **Result**: Startup ~4.2s → **846ms**, title idle CPU ~20% → **0.78%**, dialogue idle CPU ~18% → **2.34%**, eliminating input lag completely.
-- **Key Takeaway**: *"Profiling and removing the true bottlenecks—per-frame resampling, idle redraws, and eager initialization—delivers low-latency performance even on native GDI+."*
+  - *Trade-off*: Kept GDI+ instead of migrating engines to preserve single-`.exe` deployment and existing rendering code, trading **+5.3 MB of RAM** for smooth frame times.
+  1. **Pre-scaled and cached** backgrounds (`1280×720`), character sprites, manor thumbnails (`104×62`), and radial glows as `PixelFormat32bppPARGB` at load time.
+  2. Replaced per-paint 3.7 MB `Bitmap` reallocation with a persistent **32-bit DIB backbuffer (`CreateDIBSection` + `BitBlt`)**.
+  3. Changed `SetTimer` from `16ms → 33ms` (~30 FPS) and applied **idle throttling** (0 Hz on title, ~2.5 Hz in dialogue when no animation/typing/fade is active).
+  4. Replaced eager launch warmup with **`probeOllamaAsync()` (800ms lightweight HTTP probe)**, deferring `warmupAiModel()` until entering the 5:00 PM deduction session (**lazy warmup**).
+- **Result**: Dialogue idle CPU **88.02% → 1.04%** *(−98.8%, ~85× lower)*, Working Set RAM **75.4 MB → 80.7 MB** *(+5.3 MB cache trade-off)*, cold window startup kept **< 1s** *(844ms → 990ms; 846ms measured right after `90f08a6`)*, eliminating input lag completely.
+- **Key Takeaway**: *"Measuring commit-by-commit and removing the real bottlenecks—per-frame resampling, idle redraws, and eager initialization—delivers low-latency performance even on native GDI+."*
 
 ---
 
 ### 2. Zero-Dependency Async Local LLM Pipeline, Guardrails & Offline Fallback
-> Files: [`src/ai_engine.cpp`](../src/ai_engine.cpp)
+> Commit: `1761d64` *(initial engine, 40 files, +4,959)* · Files: [`src/ai_engine.cpp`](../src/ai_engine.cpp)
 
 - **Situation**: Grading free-form deductions with a local LLM (`deepseek-r1:8b`) introduced four constraints: (1) unplayable without Ollama installed, (2) prompt-injection and trivial-question exploits, (3) UI freezing during multi-second inference, and (4) zero external HTTP/JSON libraries.
 - **Task**: Build a non-blocking, exploit-resistant, zero-dependency grading pipeline with guaranteed 100% offline completion.
@@ -155,7 +157,7 @@ flowchart LR
 ---
 
 ### 3. Fixing GDI+ Alpha Artifacts & Building a Victorian Design System
-> Files: [`src/main.cpp`](../src/main.cpp)
+> Commit: `ca39924` *(src/main.cpp, +970 / −721)* · Files: [`src/main.cpp`](../src/main.cpp)
 
 - **Situation**: Premultiplied alpha mismatches caused white pixel speckles on translucent modal overlays, while the default white Windows titlebar and fixed-width nameplates broke Victorian immersion.
 - **Task**: Create a cohesive 2129 Victorian mystery design system and eliminate all translucent compositing artifacts.
@@ -170,7 +172,7 @@ flowchart LR
 ---
 
 ### 4. Lossless Live 3-Language Switching (KO / EN / JA)
-> Files: [`src/localization.h`](../src/localization.h) · [`src/storyline_ko.cpp`](../src/storyline_ko.cpp) · [`src/storyline_en.cpp`](../src/storyline_en.cpp) · [`src/storyline_ja.cpp`](../src/storyline_ja.cpp) · [`src/ai_engine.cpp`](../src/ai_engine.cpp) · [`src/audio_manager.h`](../src/audio_manager.h)
+> Commit: `d0a8621` *(15 files, +2,121 / −846)* · Files: [`src/localization.h`](../src/localization.h) · [`src/storyline_ko.cpp`](../src/storyline_ko.cpp) · [`src/storyline_en.cpp`](../src/storyline_en.cpp) · [`src/storyline_ja.cpp`](../src/storyline_ja.cpp) · [`src/ai_engine.cpp`](../src/ai_engine.cpp) · [`src/audio_manager.h`](../src/audio_manager.h)
 
 - **Situation**: The original Korean manuscript (`docs/대사 1.txt`) was tightly coupled in a single-language codebase, yet the game needed instant English/Japanese switching without restart while keeping the Korean text 100% verbatim.
 - **Task**: Refactor UI, scripts, casebook DB, fonts, typing SFX, AI rubrics, and offline logic checks for lossless runtime switching.
@@ -185,7 +187,7 @@ flowchart LR
 ---
 
 ### 5. Deterministic State Machine, 3-Slot Save Serialization & Zero-I/O Audio
-> Files: [`src/main.cpp`](../src/main.cpp) · [`src/audio_manager.h`](../src/audio_manager.h) · [`src/game_types.h`](../src/game_types.h)
+> Commit: `1761d64` *(initial engine)* · Files: [`src/main.cpp`](../src/main.cpp) · [`src/audio_manager.h`](../src/audio_manager.h) · [`src/game_types.h`](../src/game_types.h)
 
 - **Situation**: Multi-room exploration (drawing room, study, garden, servants' quarters), conditional clue/topic unlocks, backlog, and save/load interacted tightly, creating state-desync risk. Loading WAV blips from disk on each typed character would also risk I/O stutter.
 - **Task**: Deliver predictable state transitions, reliable 3-slot persistence, and zero-runtime-disk-I/O audio without a game framework.
@@ -200,9 +202,9 @@ flowchart LR
 <summary><b>Resume-Ready Highlights (Copy-Paste)</b></summary>
 
 - **Architected & shipped a native C++20 mystery game engine (~6,030 LoC, 0 external deps)**: Built rendering, networking, audio, i18n, and save/load on Win32/GDI+, WinHTTP, and WinMM as a single static `.exe`.
-- **Optimized GDI+ rendering & startup latency**: Pre-scaled `PixelFormat32bppPARGB` caching, persistent 32-bit DIB backbuffer, idle timer throttling, and lazy LLM warmup achieved **846ms** startup, **0.78%** title idle CPU, and **2.34%** dialogue idle CPU.
-- **Engineered async local LLM grading with offline resilience**: Native `WinHTTP` + custom JSON/`<think>` parser + `std::thread`/`PostMessage` delivered **0 UI freezes**, prompt-injection guardrails, and **100% offline completion** via causal-logic fallback.
-- **Delivered lossless live KO/EN/JA localization & deterministic state management**: Isolated per-language modules preserving the verbatim Korean manuscript **100%**, synchronized fonts/blips/AI rubrics, and achieved **0** state-desync issues across 3-slot save/load.
+- **Optimized GDI+ rendering & startup latency (`90f08a6`)**: Pre-scaled `PixelFormat32bppPARGB` caching, persistent 32-bit DIB backbuffer, `16ms→33ms` idle throttling, and lazy LLM warmup cut dialogue idle CPU **88.02% → 1.04% (−98.8%, ~85× lower)** with a **+5.3 MB** cache trade-off and **< 1s (990ms)** cold startup.
+- **Engineered async local LLM grading with offline resilience (`1761d64`)**: Native `WinHTTP` + custom JSON/`<think>` parser + `std::thread`/`PostMessage` delivered **0 UI freezes**, prompt-injection guardrails, and **100% offline completion** via causal-logic fallback.
+- **Delivered lossless live KO/EN/JA localization & deterministic state management (`d0a8621`)**: Isolated per-language modules preserving the verbatim Korean manuscript **100%**, synchronized fonts/blips/AI rubrics, and achieved **0** state-desync issues across 3-slot save/load.
 
 </details>
 
