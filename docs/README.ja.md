@@ -117,6 +117,7 @@ flowchart LR
 | **メモリ使用量（Working Set）** | **75.4 MB** | **80.7 MB** *（+5.3 MB キャッシュトレードオフ）* | 背景 `1280×720`・サムネイル `104×62`・永続 DIB キャッシュ |
 | **タイマー／アイドル再描画** | `SetTimer(..., 16)`（60 FPS 無条件フル描画） | **`SetTimer(..., 33)`**（約 30 FPS・待機 0〜2.5 Hz） | 不要な全画面再描画を削減 |
 | **起動時の Ollama 処理** | `warmupAiModel()`（起動直後に 5 GB モデル呼出） | **`probeOllamaAsync()`**（800ms 軽量プローブ＋遅延予熱・起動 **990ms**） | 午後5時推理セッション突入時へ遅延 |
+| **終了後の GPU VRAM 占有** | ゲーム終了後も 8B モデル（約 5 GB）が VRAM に常駐 | **終了直後に VRAM 即時解放** *（異常終了時も 2 分で自動回収）* | `WM_DESTROY`→`unloadAiModel` (`keep_alive: 0`) + `"keep_alive":"2m"` |
 | **推理安定性・応答性** | Ollama 未導入で進行不可・同期呼出でフリーズ | **オフライン完走 100%・UI フリーズ 0件** | `std::thread` + `PostMessage` + 内蔵論理フォールバック |
 | **描画整合性・多言語** | 白点ノイズ・白タイトルバー・単一言語 | **ノイズ 0件・ダークタイトルバー・KO/EN/JA 切替** | `CreateDIBSection` 32bpp PARGB＋言語別モジュール分離 |
 
@@ -156,7 +157,23 @@ flowchart LR
 
 ---
 
-### 3. GDI+ アルファ合成ノイズ解消とヴィクトリアン調デザインシステム構築
+### 3. ローカル LLM（Ollama）ゲーム終了後の GPU VRAM 残留占有問題の解消
+> 関連コミット: `1761d64` · `90f08a6` · ファイル: [`src/ai_engine.cpp`](../src/ai_engine.cpp) · [`src/main.cpp`](../src/main.cpp)
+
+- **Situation**: `ollama serve` はゲームとは独立したバックグラウンドデーモンとして動作し、既定の `keep_alive`（5 分）により推理で使用した `deepseek-r1:8b`（約 5 GB）モデルが**ゲーム終了後も GPU VRAM を占有し続ける**問題が発生していました。その結果、終了後の他作業で VRAM 不足・ファン騒音・カクつきが生じていました。
+- **Task**: 推論レスポンスを維持しつつ、① ゲーム終了直後に GPU VRAM を即解放 ② クラッシュ・強制終了時にも長時間占有させない ③ Ollama 未導入環境では終了遅延をゼロにするリソース寿命管理が必要でした。
+- **Action**:
+  - *技術トレードオフ*: 共有デーモン `ollama` を `taskkill` で強制終了するとユーザーの他 AI 作業まで中断するため、**Ollama REST API 標準のアンロード（`keep_alive: 0`）**で本ゲームのモデルのみを安全に解放する方式を採用。
+  1. **終了フック即時アンロード（`WM_DESTROY`）**: `src/main.cpp` の `WM_DESTROY` 内で GDI+/DIB 解放直後に `unloadAiModel(getAiModelName())` を呼び出し、`POST /api/generate` へ `{"model":"deepseek-r1:8b","keep_alive":0}` を送信して VRAM から即時退避。
+  2. **異常終了対策の TTL 短縮**: 全 `/api/generate` リクエストに `"keep_alive":"2m"` を明示し、強制終了時も既定 5 分ではなく最大 2 分で自動回収されるよう二重化。
+  3. **オフライン無遅延ガード & 終了ハング防止**: `g_ollamaReady.load()` アトミックフラグにより未接続時は通信自体をスキップ（終了遅延 0ms）、接続時も `WinHttpSetTimeouts(..., 1500, 1500, 3000, 3000)` の短い上限を適用。
+  4. **遅延ウォームアップとの併用（`90f08a6`）**: 起動直後ではなく午後5時推理セッション突入時のみ `warmupAiModel()` を実行し、探索パート中の不要な GPU 占有を根本排除。
+- **Result**: ゲーム終了直後の **GPU VRAM 即時解放**（`ai_deduction.log` のアンロード完了ログで確認）、探索パート中の不要占有ゼロ、異常終了時最大 2 分の自動回収、Ollama 未導入環境で **終了遅延 0ms** を達成しました。
+- **Key Takeaway**: *「外部デーモン（ローカル LLM サーバー）連携時は、プロセス境界を越えた GPU/VRAM 寿命管理までアプリの終了フック（`WM_DESTROY`）に明示的に組み込む必要がある。」*
+
+---
+
+### 4. GDI+ アルファ合成ノイズ解消とヴィクトリアン調デザインシステム構築
 > 関連コミット: `ca39924` *（src/main.cpp, +970 / −721）* · ファイル: [`src/main.cpp`](../src/main.cpp)
 
 - **Situation**: 半透明モーダル合成時のプリマルチプライドアルファ不整合により白点のピクセルノイズが発生し、既定の白タイトルバーと固定幅ネームプレートが世界観の没入感を損ねていました。
@@ -171,7 +188,7 @@ flowchart LR
 
 ---
 
-### 4. 原作台本の整合性を 100% 保ったリアルタイム3言語切替（KO / EN / JA）
+### 5. 原作台本の整合性を 100% 保ったリアルタイム3言語切替（KO / EN / JA）
 > 関連コミット: `d0a8621` *（15 files, +2,121 / −846）* · ファイル: [`src/localization.h`](../src/localization.h) · [`src/storyline_ko.cpp`](../src/storyline_ko.cpp) · [`src/storyline_en.cpp`](../src/storyline_en.cpp) · [`src/storyline_ja.cpp`](../src/storyline_ja.cpp) · [`src/ai_engine.cpp`](../src/ai_engine.cpp) · [`src/audio_manager.h`](../src/audio_manager.h)
 
 - **Situation**: 韓国語原作台本（`docs/대사 1.txt`）が密結合していた単一言語構造に英語・日本語を追加しつつ、再起動なしの即時切替と原作原文 100% 保存の両立が求められました。
@@ -186,7 +203,7 @@ flowchart LR
 
 ---
 
-### 5. 決定論的ステートマシン・3スロットセーブ直列化 & インメモリ低遅延オーディオ
+### 6. 決定論的ステートマシン・3スロットセーブ直列化 & インメモリ低遅延オーディオ
 > 関連コミット: `1761d64` *（初期エンジン構築）* · ファイル: [`src/main.cpp`](../src/main.cpp) · [`src/audio_manager.h`](../src/audio_manager.h) · [`src/game_types.h`](../src/game_types.h)
 
 - **Situation**: 複数部屋の探索、条件付きフラグ解放、バックログ、セーブ／ロードが密接に絡み状態不整合のリスクがあり、文字送りのたびディスクから WAV を読むと I/O 遅延の恐れがありました。
@@ -203,7 +220,7 @@ flowchart LR
 
 - **ネイティブ C++20 推理ゲームエンジンを単独設計・実装（約 6,030 LoC、外部依存 0個）**: Win32/GDI+・WinHTTP・WinMM のみで単一静的 `.exe` 配布構造を構築。
 - **GDI+ 描画最適化と遅延ウォームアップ（`90f08a6`）**: `PixelFormat32bppPARGB` 事前キャッシュ、永続 32 ビット DIB バックバッファ、`16ms→33ms` アイドル制御、軽量 HTTP プローブ＋遅延 LLM ウォームアップで会話待機 CPU **88.02% → 1.04%（−98.8%、約 85倍低減）**、メモリ **+5.3 MB** キャッシュトレードオフ、起動 **< 1s（990ms）** を達成。
-- **非同期ローカル LLM 採点基盤とオフライン二重化（`1761d64`）**: 自前 `WinHTTP`＋JSON/`<think>` パーサー＋`std::thread`/`PostMessage` で **UI フリーズ 0件**、インジェクション対策および内蔵論理フォールバックで **オフライン完走 100%** を保証。
+- **非同期ローカル LLM 採点基盤・GPU VRAM 寿命管理（`1761d64` · `90f08a6`）**: 自前 `WinHTTP`＋JSON/`<think>` パーサー＋`std::thread`/`PostMessage` で **UI フリーズ 0件**、インジェクション対策および内蔵論理フォールバックで **オフライン完走 100%** を保証、`WM_DESTROY` の `keep_alive: 0` 即時アンロード＋`"keep_alive":"2m"` TTL で終了後の **GPU VRAM 残留占有**を解消。
 - **無損失 KO/EN/JA リアルタイム切替と状態管理（`d0a8621`）**: 言語別モジュール分離で原作台本を **100% 保持**、フォント／音声 SE／AI ルーブリックを同期切替し、3スロットセーブで **状態不整合 0件** を実現。
 
 </details>

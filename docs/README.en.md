@@ -117,6 +117,7 @@ flowchart LR
 | **Working Set RAM** | **75.4 MB** | **80.7 MB** *(+5.3 MB cache trade-off)* | Pre-scaled `1280×720` BGs · `104×62` thumbs · persistent DIB |
 | **Timer / Idle Redraw Rate** | `SetTimer(..., 16)` (60 FPS unconditional redraw) | **`SetTimer(..., 33)`** (~30 FPS · 0–2.5 Hz idle) | Eliminates redundant full-scene repaints |
 | **Startup Ollama Handling** | `warmupAiModel()` (eager 5 GB model call on launch) | **`probeOllamaAsync()`** (800ms probe + lazy warmup · launch **990ms**) | Defers model warmup to 5:00 PM deduction session |
+| **Post-Exit GPU VRAM** | 8B model (~5 GB) remained resident in VRAM after quit | **Immediate VRAM release** *(2m TTL safety cap on crash)* | `WM_DESTROY`→`unloadAiModel` (`keep_alive: 0`) + `"keep_alive":"2m"` |
 | **Deduction Reliability** | Unplayable without Ollama · UI freeze on sync calls | **100% offline completion · 0 UI freezes** | `std::thread` + `PostMessage` + built-in causal-logic fallback |
 | **Rendering & Localization** | Alpha speckles · white titlebar · single language | **0 artifacts · dark titlebar · live KO/EN/JA switch** | Unified `CreateDIBSection` 32bpp PARGB + isolated language modules |
 
@@ -156,7 +157,23 @@ flowchart LR
 
 ---
 
-### 3. Fixing GDI+ Alpha Artifacts & Building a Victorian Design System
+### 3. Fixing Post-Exit Ollama GPU VRAM Retention
+> Commits: `1761d64` · `90f08a6` · Files: [`src/ai_engine.cpp`](../src/ai_engine.cpp) · [`src/main.cpp`](../src/main.cpp)
+
+- **Situation**: Because `ollama serve` runs as a separate background daemon with a default 5-minute `keep_alive`, the `deepseek-r1:8b` (~5 GB) model **remained resident in GPU VRAM even after closing the game**, causing fan spin, VRAM pressure, and stutter during subsequent GPU workloads.
+- **Task**: Keep inference responsive while ensuring (1) immediate VRAM release on exit, (2) a shorter safety cap on crashes/force-kills, and (3) zero exit delay when Ollama is not installed.
+- **Action**:
+  - *Trade-off*: Rather than force-killing the shared `ollama` daemon (`taskkill`), which could disrupt a user's other local AI tasks, we used **Ollama's standard REST unload (`keep_alive: 0`)** to evict only our game's model cleanly.
+  1. **Immediate Unload on Exit (`WM_DESTROY`)**: In `src/main.cpp`, right after releasing GDI+/DIB resources in `WM_DESTROY`, `unloadAiModel(getAiModelName())` sends `POST /api/generate` with `{"model":"deepseek-r1:8b","keep_alive":0}` to evict the model immediately.
+  2. **Shorter TTL Safety Cap**: Every `/api/generate` call explicitly specifies `"keep_alive":"2m"`, ensuring automatic VRAM reclamation within 2 minutes (instead of 5) even after an abnormal exit.
+  3. **Zero-Delay Offline Guard & Bounded Timeout**: `g_ollamaReady.load()` skips the HTTP call entirely when Ollama is absent (0ms exit overhead), and active calls enforce short `WinHttpSetTimeouts(..., 1500, 1500, 3000, 3000)` limits to prevent exit hangs.
+  4. **Combined with Lazy Warmup (`90f08a6`)**: Deferring `warmupAiModel()` until entering the 5:00 PM deduction session eliminates unnecessary GPU residency during exploration.
+- **Result**: **Immediate GPU VRAM release** on quit (verified in `ai_deduction.log`), zero idle GPU residency during exploration, 2-minute max retention on crash, and **0ms exit delay** without Ollama.
+- **Key Takeaway**: *"When integrating with an external daemon (like a local LLM server), GPU/VRAM lifecycle management across process boundaries belongs explicitly in your app's shutdown hook (`WM_DESTROY`)."*
+
+---
+
+### 4. Fixing GDI+ Alpha Artifacts & Building a Victorian Design System
 > Commit: `ca39924` *(src/main.cpp, +970 / −721)* · Files: [`src/main.cpp`](../src/main.cpp)
 
 - **Situation**: Premultiplied alpha mismatches caused white pixel speckles on translucent modal overlays, while the default white Windows titlebar and fixed-width nameplates broke Victorian immersion.
@@ -171,7 +188,7 @@ flowchart LR
 
 ---
 
-### 4. Lossless Live 3-Language Switching (KO / EN / JA)
+### 5. Lossless Live 3-Language Switching (KO / EN / JA)
 > Commit: `d0a8621` *(15 files, +2,121 / −846)* · Files: [`src/localization.h`](../src/localization.h) · [`src/storyline_ko.cpp`](../src/storyline_ko.cpp) · [`src/storyline_en.cpp`](../src/storyline_en.cpp) · [`src/storyline_ja.cpp`](../src/storyline_ja.cpp) · [`src/ai_engine.cpp`](../src/ai_engine.cpp) · [`src/audio_manager.h`](../src/audio_manager.h)
 
 - **Situation**: The original Korean manuscript (`docs/대사 1.txt`) was tightly coupled in a single-language codebase, yet the game needed instant English/Japanese switching without restart while keeping the Korean text 100% verbatim.
@@ -186,7 +203,7 @@ flowchart LR
 
 ---
 
-### 5. Deterministic State Machine, 3-Slot Save Serialization & Zero-I/O Audio
+### 6. Deterministic State Machine, 3-Slot Save Serialization & Zero-I/O Audio
 > Commit: `1761d64` *(initial engine)* · Files: [`src/main.cpp`](../src/main.cpp) · [`src/audio_manager.h`](../src/audio_manager.h) · [`src/game_types.h`](../src/game_types.h)
 
 - **Situation**: Multi-room exploration (drawing room, study, garden, servants' quarters), conditional clue/topic unlocks, backlog, and save/load interacted tightly, creating state-desync risk. Loading WAV blips from disk on each typed character would also risk I/O stutter.
@@ -203,7 +220,7 @@ flowchart LR
 
 - **Architected & shipped a native C++20 mystery game engine (~6,030 LoC, 0 external deps)**: Built rendering, networking, audio, i18n, and save/load on Win32/GDI+, WinHTTP, and WinMM as a single static `.exe`.
 - **Optimized GDI+ rendering & startup latency (`90f08a6`)**: Pre-scaled `PixelFormat32bppPARGB` caching, persistent 32-bit DIB backbuffer, `16ms→33ms` idle throttling, and lazy LLM warmup cut dialogue idle CPU **88.02% → 1.04% (−98.8%, ~85× lower)** with a **+5.3 MB** cache trade-off and **< 1s (990ms)** cold startup.
-- **Engineered async local LLM grading with offline resilience (`1761d64`)**: Native `WinHTTP` + custom JSON/`<think>` parser + `std::thread`/`PostMessage` delivered **0 UI freezes**, prompt-injection guardrails, and **100% offline completion** via causal-logic fallback.
+- **Engineered async local LLM grading & GPU VRAM lifecycle (`1761d64` · `90f08a6`)**: Native `WinHTTP` + custom JSON/`<think>` parser + `std::thread`/`PostMessage` delivered **0 UI freezes**, prompt-injection guardrails, **100% offline completion**, and immediate post-exit VRAM release via `WM_DESTROY` `keep_alive: 0` + `"keep_alive":"2m"` TTL.
 - **Delivered lossless live KO/EN/JA localization & deterministic state management (`d0a8621`)**: Isolated per-language modules preserving the verbatim Korean manuscript **100%**, synchronized fonts/blips/AI rubrics, and achieved **0** state-desync issues across 3-slot save/load.
 
 </details>

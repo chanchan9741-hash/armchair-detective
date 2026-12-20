@@ -117,6 +117,7 @@ flowchart LR
 | **메모리 사용량 (Working Set)** | **75.4 MB** | **80.7 MB** *(+5.3 MB 캐시 트레이드오프)* | 배경 `1280×720` · 썸네일 `104×62` · 영속 DIB 캐싱 |
 | **타이머 / 유휴 리드로우** | `SetTimer(..., 16)` (60 FPS 무조건 풀씬 재렌더링) | **`SetTimer(..., 33)`** (~30 FPS · 유휴 0~2.5 Hz) | 불필요한 전체 화면 리페인트 제거 |
 | **기동 시 Ollama 처리** | `warmupAiModel()` (시작 직후 5 GB 모델 호출) | **`probeOllamaAsync()`** (800ms 경량 프로브 + 지연 워밍업 · 창 표시 **990ms**) | 오후 5시 추리 세션 진입 시점으로 예열 지연 |
+| **종료 후 GPU VRAM 점유** | 게임 종료 후에도 8B 모델(~5 GB) VRAM 잔류 점유 | **종료 즉시 VRAM 해제** *(비정상 종료 시 2분 내 자동 회수)* | `WM_DESTROY`→`unloadAiModel` (`keep_alive: 0`) + `"keep_alive":"2m"` |
 | **추리 안정성 & 응답성** | Ollama 미설치 시 진행 불가 · 동기 호출 시 프리징 | **오프라인 완주율 100% · UI 프리징 0건** | `std::thread` + `PostMessage` + 내장 인과 논리 폴백 |
 | **렌더링 정합성 & 다국어** | 알파 노이즈 · 화이트 타이틀바 · 단일 언어 | **아티팩트 0건 · 다크 타이틀바 · 실시간 KO/EN/JA 전환** | `CreateDIBSection` 32bpp PARGB + 언어별 모듈 분리 |
 
@@ -156,7 +157,23 @@ flowchart LR
 
 ---
 
-### 3. GDI+ 알파 합성 아티팩트 해결 및 빅토리안 디자인 시스템 구축
+### 3. 로컬 LLM(Ollama) 게임 종료 후 GPU VRAM 잔류 점유 문제 해결
+> 관련 커밋: `1761d64` · `90f08a6` · 파일: [`src/ai_engine.cpp`](src/ai_engine.cpp) · [`src/main.cpp`](src/main.cpp)
+
+- **Situation**: `ollama serve`는 게임과 별개의 백그라운드 데몬으로 동작하며, 기본 `keep_alive`(5분) 정책 때문에 추론에 사용한 `deepseek-r1:8b`(약 5 GB) 모델이 **게임을 닫은 뒤에도 GPU VRAM을 계속 점유**하는 문제가 발생했습니다. 이로 인해 게임 종료 후 다른 작업을 할 때 GPU 메모리 부족·팬 소음·버벅임이 이어졌습니다.
+- **Task**: 추론 응답 속도는 유지하면서도 ① 게임 종료 즉시 GPU VRAM을 반환하고 ② 크래시·강제 종료 시에도 모델이 GPU를 오래 붙잡지 않게 제한하며 ③ Ollama 미설치 PC에서는 종료 지연이 전혀 발생하지 않도록 리소스 수명 주기를 관리해야 했습니다.
+- **Action**:
+  - *기술 트레이드오프*: 종료 시 `ollama` 프로세스를 강제 종료(`taskkill`)하면 사용자의 다른 로컬 AI 작업까지 중단시킬 수 있어, **Ollama REST API 표준 언로드(`keep_alive: 0`)**로 우리 게임이 로드한 모델만 안전하게 해제하는 방식을 선택했습니다.
+  1. **종료 훅 즉시 언로드 (`WM_DESTROY`)**: `src/main.cpp`의 `WM_DESTROY`에서 GDI+/DIB 리소스 정리 직후 `unloadAiModel(getAiModelName())`을 호출해 `POST /api/generate`로 `{"model":"deepseek-r1:8b","keep_alive":0}`을 전송, GPU VRAM에서 모델을 즉시 내리도록 구현했습니다.
+  2. **비정상 종료 대비 TTL 단축**: 모든 `/api/generate` 요청에 `"keep_alive":"2m"`을 명시해 예기치 않은 크래시나 강제 종료 시에도 기본 5분 대신 최대 2분 내 GPU가 자동 회수되도록 이중화했습니다.
+  3. **오프라인 무지연 가드 & 종료 행(Hang) 방지**: `g_ollamaReady.load()` 원자적 플래그로 Ollama 미연결 시 네트워크 호출을 즉시 스킵(종료 지연 0ms)하고, 연결 시에도 `WinHttpSetTimeouts(..., 1500, 1500, 3000, 3000)`의 짧은 상한을 적용했습니다.
+  4. **지연 워밍업 결합 (`90f08a6`)**: 앱 시작 직후 모델을 올리지 않고 오후 5시 추리 세션 진입 시점에만 `warmupAiModel()`을 호출해, 탐색 구간 중 불필요한 GPU 점유 자체를 원천 차단했습니다.
+- **Result**: 게임 종료 직후 **GPU VRAM 즉시 해제**(`ai_deduction.log` 언로드 완료 로그 검증), 탐색 구간 GPU 유휴 점유 제거, 비정상 종료 시 최대 2분 자동 회수, Ollama 미설치 환경 **종료 지연 0ms**를 달성했습니다.
+- **Key Takeaway**: *"외부 데몬(로컬 LLM 서버)과 연동할 때는 프로세스 경계 너머의 GPU/VRAM 수명 주기까지 앱의 종료 훅(`WM_DESTROY`)에 명시적으로 편입해야 완전한 리소스 관리가 된다."*
+
+---
+
+### 4. GDI+ 알파 합성 아티팩트 해결 및 빅토리안 디자인 시스템 구축
 > 관련 커밋: `ca39924` *(src/main.cpp, +970 / −721)* · 파일: [`src/main.cpp`](src/main.cpp)
 
 - **Situation**: 반투명 모달 오버레이 합성 시 알파 프리멀티플라이 불일치로 흰색 픽셀 노이즈가 노출되고, 기본 Windows 화이트 타이틀바와 고정폭 이름표가 빅토리안 탐정물의 몰입을 저해했습니다.
@@ -171,7 +188,7 @@ flowchart LR
 
 ---
 
-### 4. 원작 대본 100% 무결성을 지킨 런타임 3개 국어(KO / EN / JA) 실시간 전환
+### 5. 원작 대본 100% 무결성을 지킨 런타임 3개 국어(KO / EN / JA) 실시간 전환
 > 관련 커밋: `d0a8621` *(15 files, +2,121 / −846)* · 파일: [`src/localization.h`](src/localization.h) · [`src/storyline_ko.cpp`](src/storyline_ko.cpp) · [`src/storyline_en.cpp`](src/storyline_en.cpp) · [`src/storyline_ja.cpp`](src/storyline_ja.cpp) · [`src/ai_engine.cpp`](src/ai_engine.cpp) · [`src/audio_manager.h`](src/audio_manager.h)
 
 - **Situation**: 한국어 원문 대본(`docs/대사 1.txt`)이 결합된 단일 언어 코드베이스에 영어·일본어를 추가하면서, 재시작 없는 실시간 전환과 한국어 원문 100% 무손실 보존을 동시에 달성해야 했습니다.
@@ -186,7 +203,7 @@ flowchart LR
 
 ---
 
-### 5. 결정론적 상태 머신 · 3슬롯 세이브 직렬화 & 인메모리 저지연 오디오 시스템
+### 6. 결정론적 상태 머신 · 3슬롯 세이브 직렬화 & 인메모리 저지연 오디오 시스템
 > 관련 커밋: `1761d64` *(초기 엔진 구축)* · 파일: [`src/main.cpp`](src/main.cpp) · [`src/audio_manager.h`](src/audio_manager.h) · [`src/game_types.h`](src/game_types.h)
 
 - **Situation**: 다중 장소 탐색(응접실·서재·정원·하인 침소), 조건부 단서·토픽 해금, 대화 기록(Backlog), 세이브/로드가 복합적으로 맞물리며 상태 불일치 위험이 존재했고, 타이핑 중 매 글자 디스크에서 WAV를 로드하면 I/O 스파이크로 텍스트 출력이 끊길 우려가 있었습니다.
@@ -203,7 +220,7 @@ flowchart LR
 
 - **네이티브 C++20 추리 게임 엔진 단독 설계·구현 (약 6,030 LoC, 외부 의존성 0개)**: Win32/GDI+, WinHTTP, WinMM만으로 단일 정적 실행 파일(`.exe`) 배포 구조 구축.
 - **GDI+ 렌더링 최적화 및 지연 워밍업 (`90f08a6`)**: `PixelFormat32bppPARGB` 사전 스케일 캐싱, 영속 32비트 DIB 백버퍼, `16ms→33ms` 유휴 타이머 스로틀링, 경량 HTTP 프로브 + 지연 LLM 워밍업으로 대화 유휴 CPU **88.02% → 1.04% (−98.8%, 약 85배 절감)**, 메모리 **+5.3 MB** 캐시 트레이드오프, 창 표시 **< 1s (990ms)** 달성.
-- **비동기 로컬 LLM 파이프라인 및 오프라인 이중화 (`1761d64`)**: `WinHTTP` + 커스텀 JSON/`<think>` 파서 + `std::thread`/`PostMessage`로 UI 프리징 **0건** 구현, 프롬프트 인젝션 사전 차단 및 내장 인과 논리 폴백으로 오프라인 **완주율 100%** 보장.
+- **비동기 로컬 LLM 파이프라인 · GPU VRAM 수명 주기 관리 (`1761d64` · `90f08a6`)**: `WinHTTP` + 커스텀 JSON/`<think>` 파서 + `std::thread`/`PostMessage`로 UI 프리징 **0건** 구현, 프롬프트 인젝션 사전 차단 및 내장 인과 논리 폴백으로 오프라인 **완주율 100%** 보장, `WM_DESTROY` 시 `keep_alive: 0` 즉시 언로드 + `"keep_alive":"2m"` TTL로 종료 후 **GPU VRAM 잔류 점유** 해결.
 - **무손실 실시간 3개 국어(KO/EN/JA) 전환 및 상태 관리 (`d0a8621`)**: 언어별 시나리오 모듈 격리로 원작 대본 **100% 보존**, 폰트/오디오 블립/AI 루브릭 실시간 전환, 2계층 상태 머신 및 3슬롯 세이브 직렬화(상태 불일치 **0건**).
 
 </details>
