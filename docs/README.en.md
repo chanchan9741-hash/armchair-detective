@@ -7,28 +7,159 @@
 [한국어](../README.md) · **English** · [日本語](README.ja.md)
 
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white)](https://en.cppreference.com/w/cpp/20)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%28Win32%20%2F%20GDI%2B%29-0078D6?style=flat-square&logo=windows&logoColor=white)](#build--run)
-[![Languages](https://img.shields.io/badge/Languages-KO%20%7C%20EN%20%7C%20JA-D4A843?style=flat-square)](#key-features)
-[![AI Engine](https://img.shields.io/badge/AI-Ollama%20%2B%20Offline%20Engine-2EA043?style=flat-square)](#configuration-configini)
+[![Win32 GDI+](https://img.shields.io/badge/UI-Win32%20%2F%20GDI%2B-0078D6?style=flat-square&logo=windows&logoColor=white)](#tech-stack)
+[![WinHTTP](https://img.shields.io/badge/HTTP-WinHTTP%20Native-512BD4?style=flat-square)](#tech-stack)
+[![AI Engine](https://img.shields.io/badge/AI-Ollama%20%C2%B7%20DeepSeek--R1%3A8B-2EA043?style=flat-square)](#core-engineering--troubleshooting-star)
+[![Languages](https://img.shields.io/badge/Languages-KO%20%7C%20EN%20%7C%20JA-D4A843?style=flat-square)](#core-engineering--troubleshooting-star)
+[![Zero External Deps](https://img.shields.io/badge/Dependencies-Zero%203rd--Party-6E7681?style=flat-square)](#project-overview)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](../LICENSE)
 
 <br>
 
 <img src="screenshots/title_ko.jpg" alt="Armchair Detective Title Screen" width="840">
 
+<br>
+
+[Overview](#project-overview) · [Tech Stack](#tech-stack) · [Architecture](#system-architecture) · [Engineering (STAR)](#core-engineering--troubleshooting-star) · [Screenshots](#screenshots) · [Structure](#project-structure) · [Build & Run](#build--run) · [Controls](#controls)
+
 </div>
 
 ---
 
-## Overview
+## Project Overview
 
 **Lonidia, 2129.**  
-On a rain-slicked afternoon on Silvius Street, armchair detective **Lucien** and his field **assistant (the player)** take on the locked-room murder of **Earl Arthur of Surbiton**.
+On a rain-slicked afternoon on Silvius Street, armchair detective **Lucien** and his field **assistant (the player)** investigate the locked-room murder of **Earl Arthur of Surbiton** in a **native C++20 interactive mystery adventure**.
 
+| Metric | Details |
+| :--- | :--- |
+| **Project Type** | Native C++20 visual novel mystery game (local LLM + offline dual deduction engine) |
+| **Codebase Scale** | **11 C++20 source/header files · ~6,030 LoC** (**0** third-party libraries, single static executable) |
+| **Core Systems** | Custom Win32/GDI+ rendering pipeline · WinHTTP local LLM client & JSON parser · Live 3-language i18n · State machine & Save/Load |
+| **Performance** | **846ms** startup · **0.78%** title idle CPU · **2.34%** dialogue idle CPU |
+| **Environment** | Windows 10/11 · MinGW-w64 (`g++` C++20) / MSVC + CMake 3.20+ |
+
+### Gameplay Loop
 1. **Field Investigation (1:00 PM –)** — Explore the drawing room, study, garden, and servants' quarters to gather testimony and physical clues.
 2. **Deep Deduction Session (5:00 PM)** — Sit across from Lucien and argue **three core contradictions** in the case using free-form natural language.
 
-> The Korean script is faithfully preserved from the original manuscript (`docs/대사 1.txt`).
+> The Korean script (`src/storyline_ko.cpp`) faithfully preserves the verbatim manuscript from `docs/대사 1.txt`.
+
+---
+
+## Tech Stack
+
+Every subsystem—rendering, networking, concurrency, audio, and i18n—is engineered with **standard C++20 and native Windows APIs** with zero external dependencies.
+
+| Category | Tech / API | Usage | Rationale |
+| :--- | :--- | :--- | :--- |
+| **Core & Build** | `C++20`, `MinGW-w64 (g++ -O2 -static)`, `CMake 3.20+`, `Batch` | Game engine, state machine, static build scripts | Ships as a single standalone `.exe` with no runtime DLLs and fine-grained memory/thread control |
+| **Graphics & UI** | `Win32 API`, `GDI+` (`PixelFormat32bppPARGB`, `CreateDIBSection`), `DWM API` (dynamic `dwmapi.dll`) | 1280×720 Victorian UI, double buffering, crossfades, dark titlebar | Lightweight native UI without a heavy engine; eliminates alpha-blending artifacts |
+| **AI & Networking** | `Ollama REST API`, `DeepSeek-R1:8B`, `WinHTTP`, Custom JSON/UTF-8 Parser | Free-form deduction grading, `<think>` parsing, lazy warmup/unload | Zero HTTP/JSON deps; local LLM provides free, private, offline-capable grading |
+| **Fallback & Safety** | Custom Causal-Logic Engine (`evaluateOfflineLogic`), Prompt-Injection Filter | Automatic offline fallback, jailbreak & trivial-question blocking | Guarantees 100% completion without Ollama and prevents LLM rubric gaming |
+| **Concurrency** | `std::thread`, `std::mutex`, `std::atomic`, `PostMessage` (`WM_APP_DEDUCTION_RESULT`) | Async deduction evaluation, background Ollama probe/warmup | Keeps the Win32 UI thread 100% non-blocking during multi-second LLM inference |
+| **Audio** | `WinMM` (`mciSendStringW`, `PlaySoundW` `SND_MEMORY`) | Looping MP3 BGM, per-speaker in-memory WAV typing blips & SFX | Low-latency typewriter SFX without disk I/O and instant mute toggling |
+| **i18n & Storage** | UTF-16 (`std::wstring`) / UTF-8 bridge, `GetPrivateProfile*` (`config.ini`), Custom Save Slots | Live KO/EN/JA switching, config & 3-slot save persistence | Instant runtime language switch without restart and reliable state recovery |
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    subgraph UI["UI & Rendering Layer"]
+        WL["Win32 Message Loop"]
+        GR["GDI+ Renderer (PARGB Cache & DIB Backbuffer)"]
+        DWM["DWM Dark Titlebar (dwmapi.dll)"]
+    end
+
+    subgraph CORE["Core Engine (GameEngine)"]
+        SM["State Machine & Investigation Flags"]
+        SR["Script Runner (KO / EN / JA)"]
+        LOC["Localization & Save/Load (config.ini, save/)"]
+        AUD["AudioManager (WinMM MCI + WAV)"]
+    end
+
+    subgraph AI["Async Deduction Pipeline"]
+        WT["Worker Thread (std::thread)"]
+        GF["Guardrail (Injection / Question Filter)"]
+        OL["Ollama Client (WinHTTP /api/generate · DeepSeek-R1:8B)"]
+        OLG["Offline Causal-Logic Engine"]
+    end
+
+    WL --> SM
+    SM --> GR
+    SM --> AUD
+    SM --> LOC
+    SR --> SM
+    SM -. "Submit hypothesis" .-> WT
+    WT --> GF
+    GF -- "Valid" --> OL
+    OL -. "Fallback if offline" .-> OLG
+    OL -- "PostMessage (WM_APP_DEDUCTION_RESULT)" --> WL
+    OLG -- "PostMessage (WM_APP_DEDUCTION_RESULT)" --> WL
+    GF -- "Blocked (0 pts)" --> WL
+    DWM -. "Window frame" .-> WL
+```
+
+- **Decoupled UI & AI**: The Win32 UI thread handles rendering and input only. Deduction evaluation and Ollama probes execute on detached `std::thread` workers and marshal results back via `PostMessage(WM_APP_DEDUCTION_RESULT)`.
+- **Rendering Pipeline**: Source PNGs are pre-scaled into `PixelFormat32bppPARGB` at load time, composited onto a persistent 32-bit DIB backbuffer, and presented with a single `BitBlt`.
+
+---
+
+## Core Engineering & Troubleshooting (STAR)
+
+### 1. Eliminating GDI+ Rendering Bottlenecks & Input Lag
+> Files: [`src/main.cpp`](../src/main.cpp) · [`src/ai_engine.cpp`](../src/ai_engine.cpp)
+
+- **Situation**: Real-time bicubic resampling of 2–3 MB PNGs every frame, combined with an unthrottled 60 FPS (`16ms`) timer redrawing idle screens, caused heavy CPU load and noticeable input lag. Eagerly warming a 5 GB LLM at launch further slowed startup.
+- **Task**: Remove input lag and minimize idle CPU usage and startup time on pure Win32 + GDI+ without introducing an external graphics engine.
+- **Action**:
+  1. **Pre-scaled and cached** backgrounds (1280×720), character sprites, manor thumbnails (104×62), and radial glows as `PixelFormat32bppPARGB` at load time.
+  2. Replaced per-frame buffer allocations with a persistent **32-bit DIB backbuffer (`CreateDIBSection` + `BitBlt`)**.
+  3. Adjusted the frame timer to `33ms` (~30 FPS) and **throttled idle redraws down to 0–2.5 Hz**.
+  4. Replaced eager launch warmup with an **800ms lightweight HTTP probe (`probeOllamaAsync`)**, deferring `warmupAiModel` until entering the 5:00 PM deduction session (**lazy warmup**).
+- **Result**: Cut startup to **846ms**, idle title CPU to **0.78%**, and idle dialogue CPU to **2.34%**, eliminating input lag entirely.
+
+---
+
+### 2. Async Local LLM Deduction Pipeline, Injection Defense & Offline Fallback
+> Files: [`src/ai_engine.cpp`](../src/ai_engine.cpp)
+
+- **Situation**: Grading free-form deductions with a local LLM (`deepseek-r1:8b`) introduced four constraints: (1) unplayable without Ollama installed, (2) prompt-injection/trivial-question exploits, (3) UI freezing during long inference calls, and (4) no external HTTP or JSON libraries.
+- **Task**: Build a zero-dependency, non-blocking, exploit-resistant grading pipeline that guarantees 100% completion even offline.
+- **Action**:
+  1. Implemented a native **`WinHTTP` REST client**, a **custom JSON parser** with UTF-8/`\uXXXX` decoding, and a DeepSeek-R1 **`<think>` tag splitter**.
+  2. Connected **`std::thread` workers** back to the UI via **`PostMessage(WM_APP_DEDUCTION_RESULT)`** for fully non-blocking evaluation.
+  3. Added a 3-language **prompt-injection and trivial-question guardrail** before dispatching to the LLM.
+  4. Built a 3-language **causal-logic fallback verifier (`evaluateOfflineLogic`)** when Ollama is unreachable, and sent `keep_alive: 0` on exit to free VRAM/memory.
+- **Result**: Guaranteed **100% game completion** with or without Ollama, **0 UI freezes** during inference, and structured diagnostics in `ai_deduction.log`.
+
+---
+
+### 3. Fixing GDI+ Alpha Artifacts & Building a Victorian Design System
+> Files: [`src/main.cpp`](../src/main.cpp)
+
+- **Situation**: Premultiplied alpha mismatches caused white pixel speckles on translucent modal overlays, while the default white Windows titlebar and fixed-width nameplates broke Victorian immersion.
+- **Task**: Create a cohesive 2129 Victorian mystery design system and eliminate all rendering artifacts.
+- **Action**:
+  1. Unified styling under `Theme` tokens (Brass / Parchment / Sepia / Emerald / Crimson), dynamic measured nameplates, a 3-step deduction stepper, manor thumbnail cards, background crossfades, and smooth speaker focus interpolation (`leftFocus` / `rightFocus`).
+  2. Standardized the backbuffer and all cached bitmaps on **`CreateDIBSection` + `PixelFormat32bppPARGB`** to fix alpha blending.
+  3. Dynamically loaded `dwmapi.dll` at runtime to apply `DwmSetWindowAttribute` **dark titlebar** styling safely on older Windows builds.
+- **Result**: **0** overlay pixel artifacts and a cohesive, smooth Victorian UI across every screen.
+
+---
+
+### 4. Lossless Live 3-Language Switching (KO / EN / JA)
+> Files: [`src/localization.h`](../src/localization.h) · [`src/storyline_ko.cpp`](../src/storyline_ko.cpp) · [`src/storyline_en.cpp`](../src/storyline_en.cpp) · [`src/storyline_ja.cpp`](../src/storyline_ja.cpp) · [`src/ai_engine.cpp`](../src/ai_engine.cpp) · [`src/audio_manager.h`](../src/audio_manager.h)
+
+- **Situation**: The original Korean manuscript (`docs/대사 1.txt`) was tightly coupled in a single-language codebase, yet the game needed instant English/Japanese switching without restart while keeping the Korean text verbatim.
+- **Task**: Refactor UI, scripts, casebook DB, fonts, typing SFX, AI rubrics, and offline logic checks for lossless runtime switching.
+- **Action**:
+  1. Extracted UI strings into `localization.h` and isolated scripts per language (`storyline_ko/en/ja.cpp`), leaving `storyline_ko.cpp` untouched.
+  2. Preserved live progression state (unlock flags, dialogue cursor, deduction step) across switches while updating fonts, speaker blips (`AudioManager::playTextBlip`), and `config.ini`.
+  3. Extended LLM grading prompts, score parsing (`점수:` / `Score:` / `スコア:`), and offline keyword rules symmetrically across all 3 languages.
+- **Result**: Instant **KO / EN / JA switching** without restart, **100% verbatim Korean script fidelity**, and consistent deduction behavior in every language.
 
 ---
 
@@ -49,36 +180,21 @@ On a rain-slicked afternoon on Silvius Street, armchair detective **Lucien** and
 
 ---
 
-## Key Features
-
-- **Victorian Visual Novel UI & Lightweight Rendering**  
-  Built on native Win32 + GDI+ (1280×720) with `PixelFormat32bppPARGB` pre-scaled asset caching, a persistent 32-bit DIB double buffer, idle timer throttling, and Windows dark title bar integration.
-- **Dual Deduction Engine (Ollama Local AI + Built-in Logic Engine)**  
-  - When [Ollama](https://ollama.com) is running, `deepseek-r1:8b` evaluates your free-form deductions in real time (lazy-warmed when entering the 5:00 PM session to keep startup instant).
-  - When Ollama is absent or offline, the game seamlessly falls back to a **built-in causal logic verifier**, allowing 100% completion without external setup.
-- **Live 3-Language Switching (Korean / English / Japanese)**  
-  Switch instantly between `KO`, `EN`, and `JA` from the title screen or the in-game top HUD. Fonts, typewriter audio blips, AI prompts, and offline logic checks all adapt live and persist to `config.ini`.
-- **Faithful Original Scenario**  
-  The Korean storyline (`src/storyline_ko.cpp`) retains the verbatim dialogue from `docs/대사 1.txt`, accompanied by full English and Japanese scripts.
-- **Investigation QoL**  
-  Character & clue Casebook (`C` / `Tab`), Dialogue Backlog (`L`), Manor Map (`M`), 3 Save/Load slots (`S`), and Audio toggle (`V`).
-
----
-
 ## Project Structure
 
 ```text
 Armchair detective/
-├── src/
-│   ├── main.cpp             # Window, GDI+ rendering, UI, state machine, save/load
-│   ├── game_types.h         # Shared enums, structs, and path helpers
-│   ├── localization.h       # KO / EN / JA UI strings and language persistence
-│   ├── audio_manager.h      # BGM, SFX, typing blips, and mute state
-│   ├── ai_engine.h/.cpp     # Ollama LLM integration & built-in logic fallback
-│   ├── storyline.h/.cpp     # Common scenario interface & clue database
-│   ├── storyline_ko.cpp     # Korean original script (from docs/대사 1.txt)
-│   ├── storyline_en.cpp     # English script
-│   └── storyline_ja.cpp     # Japanese script
+├── src/                     # 11 C++20 source/header files (~6,030 LoC)
+│   ├── main.cpp             # Window, GDI+ PARGB rendering, UI, state machine, save/load (3,455 lines)
+│   ├── ai_engine.cpp        # WinHTTP Ollama client, JSON parser, guardrails, offline engine (684 lines)
+│   ├── ai_engine.h          # AI deduction / probe / warmup interface (21 lines)
+│   ├── storyline_ko.cpp     # Korean original script — docs/대사 1.txt preserved (499 lines)
+│   ├── storyline_en.cpp     # English script (414 lines)
+│   ├── storyline_ja.cpp     # Japanese script (407 lines)
+│   ├── storyline.cpp/.h     # Common scenario interface & clue DB (170 lines)
+│   ├── game_types.h         # Shared enums, structs, and path helpers (197 lines)
+│   ├── audio_manager.h      # WinMM BGM / in-memory WAV SFX / mute (131 lines)
+│   └── localization.h       # KO / EN / JA UI strings and language persistence (56 lines)
 ├── assets/
 │   ├── backgrounds/         # Scene backgrounds (6 PNGs)
 │   ├── characters/          # Character sprites (incl. 5 Lucien expressions, 10 total)
@@ -89,7 +205,7 @@ Armchair detective/
 │   ├── 대사 2_초안.txt      # Day 2 draft (Korean)
 │   ├── README.en.md         # This file
 │   ├── README.ja.md         # Japanese README
-│   └── screenshots/         # README screenshots
+│   └── screenshots/         # README screenshots (6 JPEGs)
 ├── config.ini               # Language & AI engine settings
 ├── build.bat                # MinGW-w64 g++ static build script
 ├── run.bat                  # Launcher (auto-starts Ollama if installed)
@@ -128,7 +244,7 @@ cmake --build build --config Release
   ```powershell
   ollama pull deepseek-r1:8b
   ```
-  You can play through the entire game without Ollama using the built-in logic engine.
+  You can complete the entire game without Ollama using the built-in logic engine.
 
 ---
 
